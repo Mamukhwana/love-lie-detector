@@ -1,13 +1,32 @@
 # Love Lie Detector
 
-A mobile-friendly, ten-second camera game. It follows one face with 478 landmarks, zooms in on eyes and lips and charts facial movement. An optional microphone adds pitch and sound level. No API key, server-side inference or account is required by the app.
+A ten-second camera game for one or two players. It follows one face at a time, zooms in on eyes and lips and charts facial movement. No account or API key is required.
 
 ## Play
 
 1. Pick a prompt with shuffle or type a question using the pencil. Ask permission before including another person.
-2. Select **Start camera**. If you want sound levels and pitch, tap **Mic off** before starting the test. **Try demo** uses a generated portrait and simulated data without permissions.
-3. Select **Start test**. Relax for the first second, then answer. Keep one face in view. The timer pauses when the face disappears, and the app cancels the round after 15 seconds without a face.
-4. The app stops the camera and optional microphone after the result. Use **History** to review or clear up to 20 summaries from the current tab.
+2. Wait for the tracker to show **Ready**, select **Start camera** and allow camera access. For optional sound levels and pitch, tap **Mic off** before the round. **Try demo** uses a generated portrait and simulated readings without device permissions.
+3. Once the tracker sees a face, select **Start test**. Relax for the first second, then answer. The timer pauses when the face disappears. After 15 seconds without a face, the app cancels the round.
+4. The camera and optional microphone stop after the result. Use **History** to review or clear up to 20 summaries held in memory. Reloading the page clears this history.
+
+## Two players
+
+1. Select **Two players**. Add aliases and enter 1–8 questions. Check the wording first. Both players get the same locked list in the same order.
+2. Take turns on one device or create an invitation. For remote play, **bookmark the private report link** including everything after `#`. The app keeps a shortcut in this tab’s `sessionStorage`. Send only the invitation link to the other player.
+3. After each round, optionally type an answer. Review your results and choose whether to share them. Each role can submit once. The invitation opens the questions and never displays the host’s answers.
+4. Open the private report link to see submissions. Compare answers and game labels by question. **Show readings** reveals peak smile, eye openness and brow lift, the biggest expression change and median pitch if measured. **Print or save PDF** includes all readings.
+
+Anyone with the invitation can take the guest turn. Anyone with the report link can see shared results and close the challenge. Both links expire after **seven days** or when the host closes the challenge. Saved PDFs remain available after expiry.
+
+## What loads before a test
+
+Tap the tracker status to see which library is active. All models and libraries load from this site. The startup check needs no camera or microphone access.
+
+1. `loader.js` checks for WebGL, which MediaPipe uses for video input. If available, **MediaPipe Tasks Vision 0.10.21** loads its WebAssembly runtime and **Face Landmarker v1**.
+2. The tracker must find 478 landmarks and 52 expression scores on a sample portrait, then clear the face on a blank frame. Neither frame affects scoring.
+3. If WebGL is unavailable or MediaPipe fails during startup or live tracking, **LiteRT.js 2.6.0** runs the same model on the CPU using WebAssembly. It must pass the same checks.
+
+If preparation fails, check your connection and tap **Retry tracker**. If the tracker is ready but the camera cannot start, check the site’s camera permission and close other apps using the camera. Web Audio starts only if you enable the mic.
 
 ## How scoring works
 
@@ -17,22 +36,29 @@ This is a party game. The thresholds are arbitrary. Facial expressions cannot es
 
 ## Run and test
 
-The complete static site is in `dist/`, including its fonts, models and both inference runtimes. Use any HTTPS static host. All paths are relative so the app can live under a project subdirectory. Serve JavaScript modules with a JavaScript MIME type and WebAssembly as `application/wasm`. Allow camera and microphone for the site's own origin.
+The camera game in `dist/` includes its fonts, models and both inference runtimes. Serve JavaScript modules with a JavaScript MIME type and WebAssembly as `application/wasm`. Allow camera and microphone for the site's own origin. Invitation links require the app at the origin root and the same-origin `/api/challenge` endpoint described below.
 
-For a local test with Python 3, run `python3 -m http.server 8080 --bind 127.0.0.1 --directory dist` from the repository root and open [the local page](http://127.0.0.1:8080/). Use a secure HTTPS origin for testing on a phone. File URLs and insecure LAN HTTP pages do not support camera capture reliably.
-
-Run `node --test tests/*.test.mjs` with Node 22.12+ for unit tests. For a manual integration check, serve the repository root on localhost with `python3 -m http.server 8080 --bind 127.0.0.1` and open [the browser harness](http://127.0.0.1:8080/tests/browser/check.html). Wait for the stream status before starting. It supplies moving synthetic video and a 210 Hz local tone, and offers controls for face loss, denied camera access and phone width. Deploy only `dist/`.
+- **Local camera.** From the repository root, run `python3 -m http.server 8080 --bind 127.0.0.1 --directory dist` and open [the local page](http://127.0.0.1:8080/). This static server cannot handle invitations. Use HTTPS on a phone.
+- **Automated tests.** Run `node --test tests/*.test.mjs` with **Node 24**. Tests cover scoring, audio, model loading, fallback and the invitation API using in-memory SQLite.
+- **Simulated devices.** Serve the repository root with `python3 -m http.server 8080 --bind 127.0.0.1` and open [the browser harness](http://127.0.0.1:8080/tests/browser/check.html). Wait for the stream status. It provides moving synthetic video, a 210 Hz tone and controls for face loss, denied camera access and phone width.
+- **Invitations.** On staging, create a challenge in one browser profile and open the invitation in another. Submit a test summary and reopen the host report. Confirm that the invitation cannot display or overwrite the submission. Close the test challenge afterwards.
 
 ## Implementation and privacy
 
-- `app.js` manages the camera, model lifecycle, timer, prompts and memory-only history. `round.js` converts blendshape scores into readings and scores rounds.
+- `app.js` manages the camera, timer, prompts and memory-only history. `round.js` converts blendshape scores into readings and scores rounds.
 - `visuals.js` maps video to the viewfinder, including cropping, mirroring and close-ups. `audio.js` uses local autocorrelation and RMS measurements.
-- MediaPipe Tasks Vision 0.10.21 runs the Face Landmarker v1 model. On browsers without WebGL, `cpu.js` runs the same detector, landmark and blendshape networks via LiteRT.js 2.6.0. It fixes the variable batch dimension to one in a temporary copy of the mesh model. Only the needed runtime loads when the camera starts.
-- Camera frames, audio, custom prompts and summaries are not uploaded by this application. There is no recording, analytics, local storage or face recognition. The host still receives ordinary requests for static files. Camera and microphone access stop on page hide, stop or round completion.
+- `cpu.js` runs the face detector, landmark and expression networks through LiteRT.js. It fixes the variable batch dimension to one in a temporary copy of the mesh model.
+- Camera frames and audio stay on the device. The app does no recording, face recognition or analytics. Camera and microphone access stop on page hide, stop or round completion. Solo prompts and results stay in memory.
+- For invitations, `exchange.js` encrypts aliases and questions in the browser with AES-GCM. After a player agrees to share, it encrypts their completion time, optional typed answers, game labels, expression peaks, observations and optional median pitch. The API receives encrypted data and separate proofs of access. The app never sends the link fragments to the API.
+- Cloudflare D1 stores encrypted questions and submissions, hashes of access proofs and expiry times. A separate hourly quota uses a hash of the hour and source IP to limit challenge creation. The API checks expiry on every read and write and removes expired rows in batches as requests arrive.
 - The generated preview portrait has a saved point map in `portrait.js`. Runtime licences and sources are in [vendor notices](dist/vendor/NOTICE.txt) and the [DM Sans licence](dist/assets/OFL.txt). The optional `sh scripts/fetch-model.sh` restores the pinned inference dependencies with SHA-256 verification.
 
 ## Cloudflare staging
 
 Open [Love Lie Detector](https://love-lie-detector.pages.dev/) to try the app. Anyone with this link can access it. Search engines are asked to skip indexing.
 
-Cloudflare Pages deploys the static files in **dist/** from **main** without a build step. Automatic previews for other branches are disabled. The separate Worker configuration keeps its public workers.dev route and preview URLs off so the account name stays out of the staging address.
+Cloudflare Pages deploys from **main** without a build step. Keep the repository root as the project root, set the output directory to **dist/** and include [the Pages Function](functions/api/challenge.js) in the root-level `functions/` directory. Automatic previews for other branches are disabled.
+
+Bind a D1 database to the Pages production environment as **DB** and redeploy after adding the binding. The function creates its tables and indexes on first use. Without the binding, the invitation service returns HTTP 503. Uploading only static assets omits the function.
+
+The separate Worker configuration keeps its public workers.dev route and preview URLs off so the account name stays out of the staging address.

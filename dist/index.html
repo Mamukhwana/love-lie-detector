@@ -9,12 +9,15 @@
   <link rel="icon" href="./assets/heart.svg">
   <link rel="preload" as="font" type="font/woff2" crossorigin href="./assets/sans.woff2">
   <link rel="stylesheet" href="./style.css">
+  <link rel="stylesheet" href="./challenge.css">
+  <link rel="stylesheet" href="./report.css">
 </head>
 <body>
   <header class="top">
     <div class="wrap nav">
       <h1><img src="./assets/heart.svg" alt="">Love Lie Detector</h1>
       <nav aria-label="Session">
+        <button id="pair" class="nav-link" aria-label="Two players"><i data-icon="people"></i><span>Two players</span></button>
         <button id="history" class="nav-link" aria-label="History"><i data-icon="history"></i><span>History</span></button>
         <button id="help" class="nav-link" aria-label="How it works"><i data-icon="help"></i><span>How it works</span></button>
       </nav>
@@ -47,6 +50,7 @@
         <div class="row">
           <h2><i data-icon="bubble"></i><span id="questionNumber">Question 01</span></h2>
           <div class="tools">
+            <button id="manage" class="text-btn" hidden>My test</button>
             <button id="edit" class="small" title="Write your own question" aria-label="Write your own question"><i data-icon="edit"></i></button>
             <button id="shuffle" class="small" title="Shuffle questions" aria-label="Shuffle questions"><i data-icon="shuffle"></i></button>
           </div>
@@ -100,6 +104,6 @@
   </dialog>
   <div id="toast" role="status" hidden></div>
   <noscript>Enable JavaScript to run the expression tracker.</noscript>
-  <script type="module" src="./app.js?v=2"></script>
+  <script type="module" src="./app.js?v=3"></script>
 </body>
 </html>

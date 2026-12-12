@@ -1,8 +1,9 @@
+import {createPair} from './challenge.js'
 import {tracker} from './loader.js'
 import {icon} from './icons.js'
 import {face,sparks,timeline} from './visuals.js'
 import {preview} from './portrait.js'
-import {measure,summarise} from './round.js'
+import {measure,summarise,advanceTimer} from './round.js'
 import {VoiceMeter} from './audio.js'
 
 const $=id=>document.getElementById(id)
@@ -25,7 +26,8 @@ let q=0,custom='',recent=[],showPoints=true,mode='preview',reading=null
 let stream=null,mirror=true,version=0,raf,toastHandle,previousFrame=-1
 let elapsed=0,previousTick=null,lostAt=null,samples=[],trace=[],pitchPending=false
 const meter=new VoiceMeter(()=>{syncMic();notify('Microphone disconnected. Face tracking is still on.')})
-const currentQuestion=()=>custom||questions[q]
+let pair
+const currentQuestion=()=>pair?.current?.question||custom||questions[q]
 const running=()=>mode==='demo'||mode==='round'
 const camActive=()=>mode==='ready'||mode==='round'
 const seconds=n=>String(n).padStart(2,'0')
@@ -44,7 +46,7 @@ function state(text,tone=''){
 function setQuestion(){
   $('question').textContent=currentQuestion()
   $('question').classList.toggle('long',currentQuestion().length>64)
-  $('questionNumber').textContent=custom?'Custom question':'Question '+seconds(q+1)
+  $('questionNumber').textContent=pair?.current?.label||(custom?'Custom question':'Question '+seconds(q+1))
   if($('questionCopy'))$('questionCopy').textContent=currentQuestion()
 }
 function shuffle(){
@@ -66,7 +68,11 @@ function controls(){
     const button=failed?action('retry','Retry tracker','scan',true)
       :action('start',tracker.state==='ready'?'Start camera':'Loading tracker…','video',true)
     button.disabled=tracker.state==='loading'
-    items.push(button,action('demo','Try demo','play'))
+    if(pair?.active&&!pair.inCamera)items.push(action('resume','Continue test','people',true))
+    else{
+      items.push(button)
+      if(!pair?.active)items.push(action('demo','Try demo','play'))
+    }
   }else if(mode==='starting'){
     items.push(action('cancel','Cancel','close'))
   }else if(mode==='ready'){
@@ -77,7 +83,11 @@ function controls(){
   $('engine').hidden=mode!=='preview'
   $('meter').hidden=!running()
   $('edit').disabled=$('shuffle').disabled=running()||mode==='starting'
-  $('history').disabled=$('help').disabled=running()
+  $('edit').hidden=$('shuffle').hidden=!!pair?.active
+  $('manage').hidden=!pair?.active
+  $('manage').disabled=$('pair').disabled=mode!=='preview'
+  $('history').disabled=mode!=='preview'||!!pair?.active
+  $('help').disabled=running()||mode==='starting'
   $('mic').disabled=running()||mode==='starting'
   $('flip').hidden=mode!=='ready'
 }
@@ -134,7 +144,7 @@ function consume(result,now){
   if(mode==='ready'){
     state('Tracking','live');hint();sparks(trace);return
   }
-  if(previousTick!==null)elapsed=Math.min(10000,elapsed+Math.max(0,Math.min(250,now-previousTick)))
+  elapsed=advanceTimer(elapsed,previousTick,now)
   previousTick=now
   const prev=samples.at(-1)
   const motion=prev?Math.min(1,(Math.abs(values[0]-prev.values[0])+Math.abs(values[1]-prev.values[1])+Math.abs(values[2]-prev.values[2])+Math.abs(mouth-prev.mouth)+Math.abs(tilt-prev.tilt)*2)/28):0
@@ -311,6 +321,7 @@ function demo(){
 function finish(isDemo){
   const summary=summarise(samples)
   if(!summary){reset();notify('No complete round. Try again.');return}
+  if(!isDemo&&pair.active){pair.finish(summary);return}
   const result={...summary,isDemo,question:currentQuestion(),when:new Date()}
   recent.unshift(result);recent.length=Math.min(20,recent.length)
   reset();setExpanded(false);showResult(result)
@@ -319,7 +330,8 @@ $('controls').onclick=e=>{
   const id=e.target.closest('button')?.id
   if(id==='retry')prepareTracker()
   if(id==='start')startCamera()
-  if(id==='demo')demo()
+  if(id==='demo'&&!pair.active)demo()
+  if(id==='resume')pair.open()
   if(id==='begin')startRound()
   if(id==='stop')reset()
   if(id==='cancel')mode==='round'?ready():reset()
@@ -351,13 +363,14 @@ $('expand').onclick=()=>setExpanded(!$('stage').classList.contains('expanded'))
 document.addEventListener('keydown',e=>{if(!modal.open&&e.key==='Escape')setExpanded(false)})
 $('shuffle').onclick=shuffle
 function openDialog(title,html){
+  modal.classList.remove('two','wide')
   $('dialogTitle').textContent=title
   content.innerHTML=html
   if(!modal.open)modal.showModal()
 }
-$('close').onclick=()=>modal.close()
+$('close').onclick=()=>{if(!pair?.busy)modal.close()}
 modal.addEventListener('click',e=>{
-  if(e.target!==modal)return
+  if(e.target!==modal||pair?.busy)return
   const r=modal.getBoundingClientRect()
   if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)modal.close()
 })
@@ -377,15 +390,19 @@ $('edit').onclick=()=>{
 $('help').onclick=()=>{
   openDialog('How it works',`
     <p><strong>Pick a question.</strong> Shuffle the deck or write your own. Only point the camera at someone who agrees to play.</p>
+    <p><strong>Two players.</strong> Choose up to eight questions. Take turns here or send the invitation to another device. Save your private report link to see shared results.</p>
     <p><strong>Start the camera.</strong> Keep one face in view. Tap an eye or mouth close-up to enlarge it. Turn on the mic before the test if you want pitch and volume readings.</p>
     <p><strong>Start a 10-second test.</strong> Relax for the first second, then answer. The timeline shows facial movement or, with the mic on, sound level. The percentages show expression intensity.</p>
     <p><strong>The game rule</strong> gives “Bluff!” if your smile or brow lift shifts by at least 25 points for 0.3 seconds. Otherwise you get “Truth!”. The demo uses simulated readings.</p>
-    <p class="notice">This game can’t detect lies or feelings. Video and sound are processed on this device and never recorded. Reloading clears your session history.</p>
+    <p class="notice">This game can’t detect lies or feelings. Video and sound are processed on this device and never recorded. Reloading clears solo history. Invitation links and shared reports expire after seven days.</p>
     <div class="actions"><button class="pill primary" id="understood">Got it</button></div>`)
   $('understood').onclick=()=>modal.close()
 }
 $('history').onclick=()=>{
-  if(!recent.length){openDialog('History','<p>No rounds yet. Finish a test or try the demo to see results here.</p>');return}
+  if(!recent.length){
+    openDialog('History','<p>No solo rounds yet. Finish a test or try the demo to see results here.</p><div class="actions"><button class="pill glass" id="reports">Two players &amp; reports</button></div>')
+    $('reports').onclick=()=>{if(mode!=='preview')reset();pair.open()};return
+  }
   openDialog('History','<p>Up to 20 rounds from this tab. Reloading clears them.</p>')
   for(const entry of recent){
     const row=document.createElement('article')
@@ -400,6 +417,8 @@ $('history').onclick=()=>{
   clear.style.marginTop='18px'
   clear.onclick=()=>{recent=[];modal.close();notify('History cleared.')}
   content.append(clear)
+  const reports=action('reports','Two players & reports','people')
+  reports.onclick=()=>{if(mode!=='preview')reset();pair.open()};content.append(reports)
 }
 function showResult(entry){
   const [s,e,b]=entry.peaks
@@ -435,6 +454,11 @@ const observer=new ResizeObserver(()=>{paint();graphs()})
 observer.observe($('stage'));observer.observe($('wave'))
 document.fonts.ready.then(paint)
 portrait.addEventListener('load',paint)
+pair=createPair({openDialog,currentQuestion,questions,resetGame:()=>{
+  reset();setExpanded(false);setQuestion()
+}})
+$('pair').onclick=$('manage').onclick=()=>pair.open()
 reset()
 tracker.subscribe(updateEngine)
 prepareTracker()
+pair.onLink()

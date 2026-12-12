@@ -72,3 +72,13 @@ test('incomplete rounds give no verdict and no changes give an accurate observat
   assert.equal(summarise([sample(1000)]), null)
   assert.match(score(sample(1500)).observation, /within a point/)
 })
+
+test('the round timer counts slow frames, pauses on face loss and skips camera stalls', async () => {
+  const {advanceTimer} = await import('../dist/round.js')
+  let elapsed = 0
+  for (let now = 800; now <= 8000; now += 800) elapsed = advanceTimer(elapsed, now-800, now)
+  assert.equal(elapsed, 8000)
+  assert.equal(advanceTimer(elapsed, null, 12500), 8000)
+  assert.equal(advanceTimer(elapsed, 8000, 12500), 8000)
+  assert.equal(advanceTimer(9800, 12500, 13000), 10000)
+})

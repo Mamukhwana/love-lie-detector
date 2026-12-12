@@ -1,3 +1,10 @@
+// Count actual time between tracked frames, including slow CPU inference.
+// A lost face resets the previous tick. A frozen stream cannot finish a round.
+export function advanceTimer(elapsed, previous, now) {
+  if (previous == null || now <= previous || now - previous > 2000) return elapsed
+  return Math.min(10000, elapsed + now - previous)
+}
+
 // All geometry, including the tilt sign, is in displayed camera coordinates.
 // Expression intensities are blendshape values on a 0–100 scale.
 export function measure(result, width, height, mirrored = false) {
