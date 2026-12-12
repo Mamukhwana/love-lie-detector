@@ -11,21 +11,24 @@ A camera game for one or two players with ten seconds per question. It follows o
 
 ## Two players
 
-1. Select **Two players**. Add aliases and enter 1–8 questions. Check the wording first. Both players get the same locked list in the same order.
-2. Choose **Play on one device** or **Create invitation**. For remote play, **bookmark the private report link** including everything after `#`. The app keeps a shortcut in this tab’s `sessionStorage`. Ask the guest’s permission and send only the invitation link to someone you trust.
-3. Start the camera once per turn. The questions run automatically with a **three-second countdown** between them. The camera and optional mic stay on through the last question, then stop before review or handover to the next player.
-4. During review, add optional typed answers and decide whether to share the results. On one device, pass it to the second player and compare results locally. For invitations, each role can submit once. The invitation never displays the host’s answers.
-5. Open the private report link to see submissions. Compare answers and game labels by question. **Show readings** reveals peak smile, eye openness and brow lift, the biggest expression change and median pitch if measured. **Print or save PDF** includes all readings.
+1. Choose **Two players**. The host (A) enters player names and one to eight questions. Choose **Create invitation**, save the full private report link including the fragment, and send only the invitation to B. The host tab keeps the report shortcut for seven days or until the tab session ends.
+2. B prepares a separate list of one to eight questions. The two lists can have different lengths. A's list is part of the encrypted invitation. B's prompts stay local until their turn to ask each one.
+3. Both choose **Join game** and allow camera and microphone access. **Check connection** tests the encrypted room without asking for camera or microphone access. Use a private link with someone you trust. Anyone holding the invitation can occupy the guest position.
+4. When both screens receive live video and the answerer's face is in view, A reads the question and selects **Start answer**. After a three-second countdown, B has ten seconds of tracked time to answer aloud. An optional **Yes**, **No**, **Maybe** or **Pass** appears on both screens and in the report. Spoken answers are heard live and are never transcribed or recorded. Losing the face pauses the answer clock. A prolonged interruption restarts only that question.
+5. The answerer's device computes the expression readings and the playful verdict. Both players see them. A chooses **Next question** after each verdict and **Switch roles** after the last. Now B asks, controls the clock and reveals each new question, and A answers. The original camera and microphone streams continue across questions and the handover.
+6. After the second deck, B chooses **See results**. Both cameras and microphones stop. Both players see the full report and can download a scorecard with anonymous totals or print a private breakdown. The host saves the combined encrypted summary automatically. A guest must save a copy before closing the report. Reopening the invitation cannot reveal the stored report. **Play again** starts a new invitation.
+7. After a brief network interruption the same two sessions reconnect on the current question. Keep both tabs open. Switching apps stops sharing for privacy. **Rejoin game** starts it again. Reloading or leaving clears the in-memory turn and both players may need to join again. An expired or closed invitation requires a new link.
 
-Anyone with the invitation can take the guest turn. Anyone with the report link can see shared results and close the challenge. Both links expire after **seven days** or when the host closes the challenge. Saved PDFs remain available after expiry.
+### Other ways to play
 
-### Optional live video
+- Choose **Play later** on both devices for independent turns. Both answer the host's questions. The next question appears automatically after three seconds. Each player reviews their own results and can add typed answers before submitting. The private report holder can compare submissions. The guest link never reveals a saved result.
+- Choose **Play on one device** to take turns with one camera. Both review the local summary. No report is uploaded.
 
-Agree before going live. Send the invitation first, then select **Go live** on the host dashboard and allow camera access. Keep this tab visible. If you switch apps, sharing stops and you can tap **Go live** again. On the guest’s welcome screen, choose **Join live** to see the host or **Take the test** to play independently. Anyone with the invitation could join while the host is sharing.
+### Live call and data flow
 
-WebRTC sends only the host’s video to the guest, with audio off. The guest sends no video or audio. Face tracking always uses the test taker’s own camera on their device. The guest’s test can start while video connects. A late connection joins the current question without resetting the clock. The host can select **Take my test** while live. This reuses the same camera, and the guest continues to see the host until sharing stops or the host finishes. **Stop live** ends sharing without interrupting either test. Incoming video is never used for scoring.
+The private LiveRoom Durable Object pairs one host with one guest. Pages redeems short-lived single-use credentials on the same-origin WebSocket endpoint at `/api/duo`. Clients exchange AES-GCM encrypted messages for signalling, readings, acknowledgements, timers and turn changes. The host serialises commands by role and revision. Duplicate actions and out-of-turn attempts cannot advance the game. The answerer's clock determines tracked time.
 
-The browsers use Cloudflare STUN to find a direct connection, which can reveal network addresses to the other player. If that path stalls, the app can relay low-resolution, encrypted video frames over a WebSocket. The relay accepts only the host’s frames and never saves them. Each side gets a single-use ticket valid for up to 90 seconds, separate from the invitation and report links. The relay can run up to 30 minutes. Either player can stop live video. Switch networks or play independently if both paths are blocked.
+The app attempts direct two-way WebRTC with Cloudflare STUN. Direct connections can reveal network addresses. A lower-resolution encrypted relay carries JPEG frames and mono audio while direct media is unavailable. No video or audio is stored. The relay caps a connection at 30 minutes and the app can reconnect. Each browser can mute its own microphone. A separate **Enable sound** control appears when the browser suspends audio playback.
 
 ## What loads before a test
 
@@ -50,17 +53,17 @@ The camera game in `dist/` includes its fonts, models and both inference runtime
 - **Local camera.** From the repository root, run `python3 -m http.server 8080 --bind 127.0.0.1 --directory dist` and open [the local page](http://127.0.0.1:8080/). This static server cannot handle invitations. Use HTTPS on a phone.
 - **Automated tests.** Run `node --test tests/*.test.mjs` with **Node 24**. Tests cover scoring, audio, model loading, fallback, startup measurements, cache fingerprints, live video and the invitation API. The API tests use in-memory SQLite.
 - **Simulated devices.** Serve the repository root with `python3 -m http.server 8080 --bind 127.0.0.1` and open [the browser harness](http://127.0.0.1:8080/tests/browser/check.html). Wait for the stream status. It provides moving synthetic video, a 210 Hz tone and controls for face loss, denied camera access and phone width.
-- **Invitations.** On staging, create a two-question challenge and open the invitation on another device. With consent, verify that only the host’s muted video reaches the guest. Check the countdown, camera shutdown and answer review. Submit a test summary and reopen the host report. Confirm that the invitation cannot display or overwrite the submission. Close the test challenge afterwards.
+- **Invitations.** On staging, create a two-question challenge and open the invitation on another device. With consent, check both directions of video and sound, the three-second countdown, live answer choices, role switch and camera shutdown. Compare both reports and reopen the private host link. Confirm that the invitation cannot read the stored report. Repeat a separate game with Play later.
 
 ## Implementation and privacy
 
 - `app.js` manages the camera, timer, prompts and memory-only history. `round.js` converts blendshape scores into readings and scores rounds.
 - `visuals.js` maps video to the viewfinder, including cropping, mirroring and close-ups. `audio.js` uses local autocorrelation and RMS measurements.
 - `cpu.js` runs the face detector, landmark and expression networks through LiteRT.js. It fixes the variable batch dimension to one in a temporary copy of the mesh model.
-- Test footage and audio stay on the device. The only shared media is the host’s optional live video. The app does no recording or face recognition. Solo results stay in memory.
+- Solo, one-device and Play later footage and audio stay on the device. In a live call both participants share audio and video. The app does no recording or face recognition. Solo results stay in memory.
 - For invitations, `exchange.js` encrypts aliases and questions in the browser with AES-GCM. After a player agrees to share, it encrypts their completion time, optional typed answers, game labels, expression peaks, observations and optional median pitch. The API receives encrypted data and separate proofs of access. The app never sends the link fragments to the API.
 - Cloudflare D1 stores encrypted questions and submissions, hashes of access proofs and expiry times. A separate hourly quota uses a hash of the hour and source IP to limit challenge creation. The API checks expiry on every read and write and removes expired rows in batches as requests arrive.
-- For WebRTC setup, D1 keeps the latest encrypted signalling message from each side. Each write expires after at most 120 seconds. Connected browsers refresh their messages. Saving the guest report clears both messages in the same database transaction. Deleting the invitation also deletes its messages.
+- D1 stores one host-encrypted live summary in `challenge_duo` with the same seven-day expiry as its parent challenge. Deleting the challenge cascades to its report and tickets. Live media and per-frame measurements are never written to D1. The legacy one-way endpoint remains for existing clients.
 - The generated preview portrait has a saved point map in `portrait.js`. Runtime licences and sources are in [vendor notices](dist/vendor/NOTICE.txt) and the [DM Sans licence](dist/assets/OFL.txt). The optional `sh scripts/fetch-model.sh` restores the pinned inference dependencies with SHA-256 verification.
 
 ## Usage and admin access
@@ -92,4 +95,4 @@ The build reads `dist/` and gives the app, assets, model and each runtime separa
 
 Bind a D1 database to the Pages production environment as **DB** and redeploy after adding the binding. The function creates its tables and indexes on first use. Without the binding, the invitation service returns HTTP 503. Uploading only static assets omits the function.
 
-Bind the private Worker’s **LiveRoom** Durable Object to Pages as **LIVE** for the optional relay. The separate Worker configuration keeps its public workers.dev route and preview URLs off so the account name stays out of the staging address.
+Bind the private Worker’s **LiveRoom** Durable Object to Pages as **LIVE** for live games. Deploy the Worker from the same revision as Pages so it recognises the two-way room paths. The separate Worker configuration keeps its public workers.dev route and preview URLs off so the account name stays out of the staging address.
