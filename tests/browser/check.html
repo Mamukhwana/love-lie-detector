@@ -1,0 +1,37 @@
+<!doctype html>
+<html><head><meta name="viewport" content="width=device-width,initial-scale=1">
+<style>body {background:#050508;color:white;font:15px sans-serif;margin:0}iframe{border:0;width:100%;height:calc(100vh - 44px)}main{height:36px;display:flex;gap:10px;align-items:center;padding-inline:10px}</style></head>
+<body><main><button id="mobile">Mobile</button><button id="large">Desktop</button><button id="out">Lose face</button><button id="request">Deny camera</button><output id="log">Test harness</output></main><iframe src="../../dist/index.html"></iframe>
+<script>
+const el=id=>document.getElementById(id)
+const frame=document.querySelector("iframe")
+let lost=false,denied=false
+el('mobile').onclick=()=>{frame.style.width='390px';frame.style.height='844px'}
+el('large').onclick=()=>{frame.style.width='100%';frame.style.height='calc(100vh - 44px)'}
+el('out').onclick=()=>{lost=!lost;el('out').textContent=lost?'Restore face':'Lose face'}
+el('request').onclick=()=>{denied=!denied;el('request').textContent=denied?'Allow camera':'Deny camera'}
+const camera=document.createElement('canvas')
+camera.width=720;camera.height=540
+const c=camera.getContext('2d')
+const img=new Image();img.src='../../dist/assets/portrait.webp'
+setInterval(()=>{
+ c.fillStyle='#555'
+ c.fillRect(0,0,720,540)
+ if(!lost){c.save();c.translate(360+Math.sin(performance.now()/1200)*55,270);c.rotate(Math.sin(performance.now()/900)*.15);c.drawImage(img,-360,-270,720,540);c.restore()}
+},50)
+function attachTestStream(){
+ const win=frame.contentWindow
+ win.addEventListener('error',e=>el('log').textContent=e.message)
+ win.addEventListener('unhandledrejection',e=>el('log').textContent=e.reason)
+ let feed=null
+ Object.defineProperty(win.navigator,'mediaDevices',{configurable:true,value:{getUserMedia:async(opts)=>{
+ if(denied)throw new DOMException('Denied','NotAllowedError')
+ if(opts.audio){const audio=new AudioContext();const tone=audio.createOscillator();tone.frequency.value=210;const dest=audio.createMediaStreamDestination();tone.connect(dest);tone.start();return dest.stream}
+ feed=camera.captureStream(20)
+ return feed
+ }}})
+ setInterval(()=>{el('log').textContent='Stream '+(feed?.getTracks()[0]?.readyState||'off')+' / viewport '+win.innerWidth+' / content '+win.document.documentElement.scrollWidth+'×'+win.document.documentElement.scrollHeight},500)
+}
+frame.addEventListener('load',attachTestStream)
+if(frame.contentDocument.readyState==='complete'&&frame.contentDocument.querySelector('#stage'))attachTestStream()
+</script></body></html>

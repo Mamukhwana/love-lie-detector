@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en-ZA">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#0d0c10">
+  <meta name="description" content="Pick a question, give your answer and watch your expressions change. A playful camera game that runs on your device.">
+  <title>Love Lie Detector</title>
+  <link rel="icon" href="./assets/heart.svg">
+  <link rel="preload" as="font" type="font/woff2" crossorigin href="./assets/sans.woff2">
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <header class="top">
+    <div class="wrap nav">
+      <h1><img src="./assets/heart.svg" alt="">Love Lie Detector</h1>
+      <nav aria-label="Session">
+        <button id="history" class="nav-link" aria-label="History"><i data-icon="history"></i><span>History</span></button>
+        <button id="help" class="nav-link" aria-label="How it works"><i data-icon="help"></i><span>How it works</span></button>
+      </nav>
+    </div>
+  </header>
+  <main class="wrap">
+    <section class="board" aria-label="Love Lie Detector">
+      <div class="stage" id="stage">
+        <img id="portrait" src="./assets/portrait.webp" fetchpriority="high" width="1448" height="1086" alt="Sample portrait for the expression tracking demo">
+        <video id="video" playsinline muted autoplay hidden></video>
+        <canvas id="overlay" aria-hidden="true"></canvas>
+        <div class="stage-bar">
+          <span class="state" id="state"><b></b><span id="status" aria-live="polite">Demo mode</span></span>
+          <div class="tools">
+            <button class="round glass" id="mesh" aria-label="Show tracking points" aria-pressed="true" title="Hide tracking points"><i data-icon="scan"></i></button>
+            <button class="round glass" id="expand" aria-label="Expand camera view" title="Expand camera view"><i data-icon="expand"></i></button>
+          </div>
+        </div>
+        <div class="stage-bottom">
+          <p id="hint" role="status" hidden></p>
+          <div id="controls">
+            <button class="pill primary" id="start"><i data-icon="video"></i>Start camera</button>
+            <button class="pill glass" id="demo"><i data-icon="play"></i>Try demo</button>
+          </div>
+          <div id="meter" hidden><span></span></div>
+        </div>
+      </div>
+      <div class="panel ask">
+        <div class="row">
+          <h2><i data-icon="bubble"></i><span id="questionNumber">Question 01</span></h2>
+          <div class="tools">
+            <button id="edit" class="small" title="Write your own question" aria-label="Write your own question"><i data-icon="edit"></i></button>
+            <button id="shuffle" class="small" title="Shuffle questions" aria-label="Shuffle questions"><i data-icon="shuffle"></i></button>
+          </div>
+        </div>
+        <div id="question" aria-live="polite">Do you still have feelings for your ex?</div>
+      </div>
+      <section class="panel tracking">
+        <div class="row">
+          <h2><i data-icon="scan"></i>Face tracking</h2>
+          <span id="tilt" class="meta" title="Angle of the line between the eyes"><i data-icon="tilt"></i>Head tilt <b id="deg">0°</b></span>
+        </div>
+        <div class="crops">
+          <button class="crop" data-zoom="eyes" aria-label="View eye close-up">
+            <canvas id="eyes" width="480" height="216"></canvas>
+            <span>Eyes</span><i data-icon="expand"></i>
+          </button>
+          <button class="crop" data-zoom="mouth" aria-label="View mouth close-up">
+            <canvas id="mouth" width="480" height="216"></canvas>
+            <span>Mouth</span><i data-icon="expand"></i>
+          </button>
+        </div>
+        <div class="readings" aria-label="Expression intensity">
+          <div class="reading" style="--accent:var(--pink)"><i data-icon="smile"></i><span>Smile</span><canvas aria-hidden="true" width="260" height="64"></canvas><b>78%</b></div>
+          <div class="reading" style="--accent:var(--lilac)"><i data-icon="eye"></i><span>Eye openness</span><canvas aria-hidden="true" width="260" height="64"></canvas><b>88%</b></div>
+          <div class="reading" style="--accent:var(--aqua)"><i data-icon="brow"></i><span>Brow lift</span><canvas aria-hidden="true" width="260" height="64"></canvas><b>40%</b></div>
+        </div>
+      </section>
+    </section>
+    <section class="panel timeline" aria-label="Reaction timeline">
+      <div class="row">
+        <h2><i data-icon="wave"></i>Reaction timeline</h2>
+        <div class="timeline-tools">
+          <span class="meta" id="pitch" hidden></span>
+          <button class="mic" id="mic" aria-pressed="false" aria-label="Enable microphone" title="Enable microphone for optional voice pitch and level"><i data-icon="mute"></i><span>Mic off</span></button>
+          <span class="time"><b id="timer">00:00</b> <span>/ 00:10</span></span>
+        </div>
+      </div>
+      <div class="graph">
+        <canvas id="wave" aria-label="Activity over ten seconds"></canvas>
+        <div class="axis" aria-hidden="true"><span>0s</span><span>1s</span><span>2s</span><span>3s</span><span>4s</span><span>5s</span><span>6s</span><span>7s</span><span>8s</span><span>9s</span><span>10s</span></div>
+      </div>
+    </section>
+    <footer>
+      <span><i data-icon="shield"></i>Camera and audio stay on your device.</span>
+      <span>Just for fun. Expressions can’t prove someone is lying.</span>
+    </footer>
+  </main>
+  <dialog id="modal" aria-labelledby="dialogTitle">
+    <div class="row"><h2 id="dialogTitle"></h2><button id="close" class="round" aria-label="Close"><i data-icon="close"></i></button></div>
+    <div id="content"></div>
+  </dialog>
+  <div id="toast" role="status" hidden></div>
+  <noscript>Enable JavaScript to run the expression tracker.</noscript>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

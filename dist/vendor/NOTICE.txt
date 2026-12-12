@@ -1,0 +1,27 @@
+MediaPipe Tasks Vision and Face Landmarker
+
+© The MediaPipe Authors, Google LLC and contributors.
+The JavaScript and WebAssembly runtime and the Face Landmarker model bundle
+are distributed unmodified. See LICENSE-APACHE-2.0.txt for the terms.
+
+Runtime: @mediapipe/tasks-vision 0.10.21 (browser ES module, SIMD and
+non-SIMD WebAssembly and loaders).
+https://www.npmjs.com/package/@mediapipe/tasks-vision/v/0.10.21
+https://github.com/google-ai-edge/mediapipe
+
+Face Landmarker model, float16 version 1 (short-range face detector,
+landmark detector, geometry metadata and face blendshapes).
+https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task
+https://ai.google.dev/edge/mediapipe/solutions/vision/face_landmarker
+
+Model cards:
+https://storage.googleapis.com/mediapipe-assets/MediaPipe%20BlazeFace%20Model%20Card%20%28Short%20Range%29.pdf
+https://storage.googleapis.com/mediapipe-assets/Model%20Card%20MediaPipe%20Face%20Mesh%20V2.pdf
+https://storage.googleapis.com/mediapipe-assets/Model%20Card%20Blendshape%20V2.pdf
+
+LiteRT.js with CPU WebAssembly backend
+@litertjs/core and @litertjs/wasm-utils 2.6.0
+© Google LLC and contributors. Apache 2.0 (see LICENSE-APACHE-2.0.txt).
+https://github.com/google-ai-edge/LiteRT
+The modules in lite/ use a relative import for the utility module and
+omit source map references. The runtime and WASM are unchanged.
