@@ -33,4 +33,6 @@ Run `node --test tests/*.test.mjs` with Node 22.12+ for unit tests. For a manual
 
 ## Cloudflare staging
 
-The Workers configuration serves the static assets under `dist/` only. No build step, API key in the app or paid custom domain is needed. A manual deployment from an authorised Cloudflare environment uses `npx wrangler deploy` at the repository root. The staging headers request that search engines skip indexing. Anyone who has the URL can still access the page.
+Open [Love Lie Detector](https://love-lie-detector.pages.dev/) to try the app. Anyone with this link can access it. Search engines are asked to skip indexing.
+
+Cloudflare Pages deploys the static files in **dist/** from **main** without a build step. Automatic previews for other branches are disabled. The separate Worker configuration keeps its public workers.dev route and preview URLs off so the account name stays out of the staging address.
