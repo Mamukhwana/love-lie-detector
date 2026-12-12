@@ -40,3 +40,37 @@ test('versioned builds cache static files, revalidate HTML, and isolate model do
   assert.equal(next.vision,files.vision)
   assert.equal(next.lite,files.lite)
 })
+
+test('public links share one static preview without game data or runtime cache changes', t=>{
+  const dir=mkdtempSync(join(tmpdir(),'love-share-'))
+  t.after(()=>rmSync(dir,{recursive:true,force:true}))
+  const source=join(dir,'source'),out=join(dir,'build')
+  cpSync(new URL('../dist/',import.meta.url),source,{recursive:true})
+  const files=build(source,out)
+  const html=readFileSync(join(out,'index.html'),'utf8').split('</head>')[0]
+  const tags=Object.fromEntries(Array.from(html.matchAll(/<meta (?:name|property)="([^"]+)" content="([^"]+)"/g),m=>[m[1],m[2]]))
+  const home='https://love-lie-detector.pages.dev/'
+  const filename='love-lie-detector.jpg'
+  assert.equal(tags['og:url'],home)
+  assert.equal(tags['og:title'],'Love Lie Detector')
+  assert.equal(tags['og:type'],'website')
+  assert.equal(tags['twitter:card'],'summary_large_image')
+  assert.equal(tags['og:image'],home+files.share+filename)
+  assert.equal(tags['og:image:type'],'image/jpeg')
+  for(const key of ['title','description','image','image:alt']){
+    assert.ok(tags['og:'+key])
+    assert.equal(tags['twitter:'+key],tags['og:'+key])
+  }
+  const jpg=readFileSync(join(out,files.share,filename))
+  assert.equal(jpg.readUInt16BE(0),0xffd8)
+  assert.ok(jpg.length<250000)
+  // Baseline and progressive JPEG frame markers both store height then width.
+  const frame=Math.max(jpg.indexOf(Buffer.from([0xff,0xc0])),jpg.indexOf(Buffer.from([0xff,0xc2])))
+  assert.ok(frame>0)
+  assert.equal(jpg.readUInt16BE(frame+5),Number(tags['og:image:height']))
+  assert.equal(jpg.readUInt16BE(frame+7),Number(tags['og:image:width']))
+  appendFileSync(join(source,filename),'changed')
+  const next=build(source,out)
+  assert.notEqual(next.share,files.share)
+  assert.deepEqual(next,{...files,share:next.share})
+})

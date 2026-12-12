@@ -28,6 +28,9 @@ export function build(source=join(root,'dist'), output=join(root,'build')) {
   }
 
   const assets = group('assets',list('assets'),'assets/')
+  // Changing the social card should not invalidate the app or its assets.
+  const card = 'love-lie-detector.jpg'
+  const share = group('share',[card])
   const model = group('model',['face_landmarker.task'],'vendor/')
   const vision = group('vision',['vision_bundle.mjs','vision_bundle.mjs.map',
     ...list('vendor/wasm').map(file=>'wasm/'+file)],'vendor/')
@@ -45,13 +48,14 @@ export function build(source=join(root,'dist'), output=join(root,'build')) {
     bytes=>replacePaths(bytes,'../../'))
   for(const page of ['index.html','admin.html','metrics-frame.html']){
     const html = replacePaths(read(page),'./')
+    .replaceAll('/'+card,'/'+share+card)
     .replace(/(src|href)="\.\/([\w.-]+\.(?:js|css))(?:\?[^"]*)?"/g,'$1="./'+app+'$2"')
     write(page,html)
   }
   for(const name of ['_headers','_routes.json','vendor/NOTICE.txt','vendor/LICENSE-APACHE-2.0.txt'])write(name,read(name))
   // Missing files must not fall back to a cacheable HTML shell.
   write('static/404.html','<!doctype html><title>File not found</title><a href="/">Reload Love Lie Detector</a>')
-  return {app,assets,model,vision,lite}
+  return {app,assets,model,vision,lite,share}
 }
 
 if(process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
