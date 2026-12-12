@@ -39,6 +39,11 @@ async function setup(db, now) {
         questions TEXT NOT NULL, host_result TEXT, guest_result TEXT,
         expires INTEGER NOT NULL)`),
       db.prepare('CREATE INDEX IF NOT EXISTS challenges_expiry ON challenges(expires)'),
+      // The final live-game report inherits the invitation's lifetime. Both
+      // manual closure and the expiry sweep remove it in the same transaction.
+      db.prepare(`CREATE TABLE IF NOT EXISTS challenge_duo (
+        host TEXT PRIMARY KEY NOT NULL REFERENCES challenges(host) ON DELETE CASCADE,
+        box TEXT NOT NULL)`),
       db.prepare('CREATE TABLE IF NOT EXISTS challenge_limits (bucket TEXT PRIMARY KEY, uses INTEGER, expires INTEGER)'),
       db.prepare('CREATE INDEX IF NOT EXISTS limits_expiry ON challenge_limits(expires)'),
       db.prepare(`CREATE TABLE IF NOT EXISTS challenge_signals (
@@ -94,6 +99,7 @@ const shapes = {
   create:['op','host','guest','box'],
   open:['op','role','proof'],
   save:['op','role','proof','box'],
+  saveDuo:['op','role','proof','box'],
   writeSignal:['op','role','proof','box'],
   readSignal:['op','role','proof'],
   relayTicket:['op','role','proof','session'],
@@ -107,6 +113,7 @@ async function signal(db, data, auth, role, now) {
     const written = await db.prepare(`INSERT INTO challenge_signals (host,role,box,expires)
       SELECT host,?,?,MIN(expires,?) FROM challenges
       WHERE ${role}=? AND expires>? AND guest_result IS NULL
+        AND NOT EXISTS(SELECT 1 FROM challenge_duo d WHERE d.host=challenges.host)
       ON CONFLICT(host,role) DO UPDATE SET box=excluded.box,expires=excluded.expires`)
       .bind(role,data.box,now+SIGNAL_TTL,auth,now).run()
     return written.meta.changes ? reply(200,{ok:true}) : missing()
@@ -114,7 +121,8 @@ async function signal(db, data, auth, role, now) {
   const peer = role === 'host' ? 'guest' : 'host'
   const row = await db.prepare(`SELECT s.box FROM challenges c
     LEFT JOIN challenge_signals s ON s.host=c.host AND s.role=? AND s.expires>?
-    WHERE c.${role}=? AND c.expires>? AND c.guest_result IS NULL`)
+    WHERE c.${role}=? AND c.expires>? AND c.guest_result IS NULL
+      AND NOT EXISTS(SELECT 1 FROM challenge_duo d WHERE d.host=c.host)`)
     .bind(peer,now,auth,now).first()
   return row ? reply(200,{box:row.box}) : missing()
 }
@@ -125,6 +133,7 @@ async function issueTicket(db, auth, role, session, now) {
   const written = await db.prepare(`INSERT INTO challenge_tickets (host,role,session,ticket,expires)
     SELECT host,?,?,?,MIN(expires,?) FROM challenges
     WHERE ${role}=? AND expires>? AND guest_result IS NULL
+      AND NOT EXISTS(SELECT 1 FROM challenge_duo d WHERE d.host=challenges.host)
     ON CONFLICT(host,role) DO UPDATE SET
       session=excluded.session,ticket=excluded.ticket,expires=excluded.expires`)
     .bind(role,session,await ticketHash(ticket),now+TICKET_TTL,auth,now).run()
@@ -145,11 +154,28 @@ async function handle(db, request, data) {
     const deletion = await db.prepare('DELETE FROM challenges WHERE host=? AND expires>?').bind(auth,now).run()
     return deletion.meta.changes ? reply(200, {ok:true}) : missing()
   }
+  if (data.op === 'saveDuo') {
+    if (!host) return missing()
+    // Only one mode can commit. Recheck eligibility inside the write so an
+    // independent submission and a live result cannot race into the same game.
+    const [write] = await db.batch([
+      db.prepare(`INSERT OR IGNORE INTO challenge_duo(host,box)
+        SELECT host,? FROM challenges WHERE host=? AND expires>?
+        AND host_result IS NULL AND guest_result IS NULL`).bind(data.box,auth,now),
+      ...['challenge_signals','challenge_tickets'].map(table =>
+        db.prepare(`DELETE FROM ${table} WHERE host=(
+          SELECT host FROM challenge_duo WHERE host=?)`).bind(auth))
+    ])
+    if (write.meta.changes) return reply(200,{ok:true})
+    const exists = await db.prepare('SELECT 1 FROM challenges WHERE host=? AND expires>?').bind(auth,now).first()
+    return exists ? reply(409,{error:'This invitation already has a report.'}) : missing()
+  }
   if (data.op === 'save') {
     const result = host ? 'host_result' : 'guest_result'
     // A single conditional write prevents two devices from replacing a submission.
     const update = db.prepare(`UPDATE challenges SET ${result}=?
-      WHERE ${role}=? AND expires>? AND ${result} IS NULL`).bind(data.box,auth,now)
+      WHERE ${role}=? AND expires>? AND ${result} IS NULL
+        AND NOT EXISTS(SELECT 1 FROM challenge_duo d WHERE d.host=challenges.host)`).bind(data.box,auth,now)
     // D1 batches commit atomically. Closing an invitation also cascades on delete.
     const write = host ? await update.run() : (await db.batch([
       update, ...['challenge_signals','challenge_tickets'].map(table =>
@@ -160,12 +186,17 @@ async function handle(db, request, data) {
     const exists = await db.prepare(`SELECT 1 FROM challenges WHERE ${role}=? AND expires>?`).bind(auth,now).first()
     return exists ? reply(409, {error:'This report has already been submitted.'}) : missing()
   }
-  const projection = host ? ',host_result,guest_result' : ''
-  const row = await db.prepare(`SELECT questions,expires,guest_result IS NOT NULL AS complete${projection}
-    FROM challenges WHERE ${role}=? AND expires>?`).bind(auth,now).first()
+  const projection = host ? ',c.host_result,c.guest_result,d.box AS duo_box' : ''
+  const row = await db.prepare(`SELECT c.questions,c.expires,c.guest_result IS NOT NULL AS complete,
+      c.host_result IS NOT NULL AS independent,d.host IS NOT NULL AS duo_done${projection}
+    FROM challenges c LEFT JOIN challenge_duo d ON d.host=c.host
+    WHERE c.${role}=? AND c.expires>?`).bind(auth,now).first()
   if (!row) return missing()
   return reply(200, {
     box:row.questions, expires:row.expires, guestDone:Boolean(row.complete),
+    ...(!host && row.independent && !row.complete ? {hostDone:true} : {}),
+    ...(row.duo_done ? {duoDone:true} : {}),
+    ...(host && row.duo_done ? {duoReport:row.duo_box} : {}),
     ...(host ? {hostReport:row.host_result, guestReport:row.guest_result} : {})
   })
 }
@@ -196,7 +227,7 @@ export async function onRequest({request, env}) {
   try { return await handle(env.DB,request,data) }
   catch (error) {
     // A replaced or reset database can reuse a warm isolate.
-    if (schemaReady && /no such table: challenge(s|_limits|_signals|_tickets)\b/i.test(error.message)) {
+    if (schemaReady && /no such table: challenge(s|_limits|_signals|_tickets|_duo)\b/i.test(error.message)) {
       schemaReady = false
       nextSweep = 0
       try { return await handle(env.DB,request,data) } catch {}

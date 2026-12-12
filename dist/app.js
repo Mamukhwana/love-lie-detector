@@ -80,7 +80,7 @@ function controls(){
   $('history').disabled=mode!=='preview'||!!pair?.active
   $('help').disabled=running()||mode==='starting'
   $('mic').disabled=running()||mode==='starting'
-  $('flip').hidden=mode!=='ready'||!!pair?.hostStream
+  $('flip').hidden=mode!=='ready'
 }
 function paint(){
   face(camActive()?video:portrait,reading,camActive()&&mirror,showPoints)
@@ -134,7 +134,7 @@ function consume(result,now){
   if(trace.length>64)trace.shift()
   if(mode==='ready'){
     state('Tracking','live')
-    hint(pair?.waitingForHost?'You can start now. Live video can join during the test.':'')
+    hint()
     sparks(trace);return
   }
   if(mode==='between'){
@@ -200,7 +200,7 @@ $('engine').onclick=()=>{
     <p><strong>MediaPipe Tasks Vision 0.10.21</strong> loads a WebAssembly runtime and the Face Landmarker v1 model from this site. If WebGL is unavailable or the tracker fails, <strong>LiteRT.js 2.6.0</strong> runs the model on the CPU.</p>
     <p>We test the tracker on the sample portrait and then a blank frame. Your camera stays off until you start it. A live face must be visible to begin a test.</p>
     <p>478 facial landmarks and 52 expression scores let us measure a smile, eye openness, brow lift and head tilt. Web Audio runs only if you turn on the mic.</p>
-    <p>Tracking runs on this device. If you choose Go live, your guest can see your camera during your test too. Audio stays on your device.</p>
+    <p>Tracking runs here. In a live game both players share video and sound, and only the person answering is tracked.</p>
     <div class="actions"><button id="reload" class="pill glass">Reload page</button><button class="pill primary" id="back">Back</button></div>`)
   updateEngine(engineInfo)
   $('reload').onclick=()=>location.reload()
@@ -226,9 +226,7 @@ async function startCamera(userFacing=true){
   mode='starting';hint('Allow camera access in your browser');state('Starting camera','wait')
   controls()
   try{
-    // The host can play and broadcast at the same time. Clone the track
-    // so stopping the broadcast never interrupts an in-progress question.
-    const camera=pair?.hostStream?.clone()||await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:userFacing?'user':'environment'},width:{ideal:960},height:{ideal:720}},audio:false})
+    const camera=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:userFacing?'user':'environment'},width:{ideal:960},height:{ideal:720}},audio:false})
     if(session!==version||document.hidden){
       camera.getTracks().forEach(t=>t.stop())
       if(session===version)reset()
@@ -360,7 +358,7 @@ $('controls').onclick=e=>{
   if(id==='demo'&&!pair.active)demo()
   if(id==='resume')pair.open()
   if(id==='begin')startRound()
-  if(id==='stop'){pair.stopSharing();reset()}
+  if(id==='stop')reset()
   if(id==='cancel')camActive()?ready():reset()
 }
 const flip=action('flip','','flip')
@@ -417,11 +415,12 @@ $('edit').onclick=()=>{
 $('help').onclick=()=>{
   openDialog('How it works',`
     <p><strong>Pick a question.</strong> Shuffle the deck or write your own. Only point the camera at someone who agrees to play.</p>
-    <p><strong>Two players.</strong> Set up to eight questions. Take turns here or send an invitation. Share the invitation, then choose Go live and keep this page open. The guest can choose Join live and start while video connects. As host, choose Take my test to play while sharing your camera. Save your private report link to see shared results.</p>
-    <p><strong>Start the camera.</strong> Keep one face in view. Tap an eye or mouth close-up to enlarge it. Turn on the mic before the test if you want pitch and volume readings.</p>
-    <p><strong>Start a 10-second test.</strong> Relax for the first second, then answer. The timeline shows facial movement or, with the mic on, sound level. The percentages show expression intensity. Questions advance automatically after a three-second countdown. Add typed answers during review.</p>
+    <p><strong>Two players.</strong> Choose up to eight questions and share the invitation. Your partner can prepare their own questions. Both tap Join game and allow the camera and mic. Keep the call open.</p>
+    <p><strong>Ask first.</strong> Read the question aloud and tap Start answer. After a three-second countdown, your partner has 10 seconds to speak and can tap an answer too. Both see the result. Tap Next question, then Switch roles after your last question. Your partner takes over.</p>
+    <p><strong>Play later.</strong> Choose this on both phones for separate tests without a call. You can also take turns on one device. Each person answers the host’s questions, which advance automatically. Add typed answers during review.</p>
+    <p><strong>Solo.</strong> Start the camera, keep one face in view and start the test. Turn on the mic for pitch and sound levels. Relax for the first second, then answer.</p>
     <p><strong>The game rule</strong> gives “Bluff!” if your smile or brow lift shifts by at least 25 points for 0.3 seconds. Otherwise you get “Truth!”. The demo uses simulated readings.</p>
-    <p class="notice">This game can’t detect lies or feelings. Expression analysis runs locally. Only hosts who select Go live transmit video. The game does not record it. Reloading clears solo history. Invitation links and shared reports expire after seven days.</p>
+    <p class="notice">This game can’t detect lies or feelings. Expression analysis runs locally. Live calls share camera and microphone both ways. The game records neither. Save the private report link to reopen results. Invitations and shared reports expire after seven days.</p>
     <div class="actions"><button class="pill primary" id="understood">Got it</button></div>`)
   $('understood').onclick=()=>modal.close()
 }
@@ -481,9 +480,7 @@ const observer=new ResizeObserver(()=>{paint();graphs()})
 observer.observe($('stage'));observer.observe($('wave'))
 document.fonts.ready.then(paint)
 portrait.addEventListener('load',paint)
-pair=createPair({openDialog,currentQuestion,questions,startSharedCamera:()=>{
-  if(tracker.state==='ready')startCamera()
-},resetGame:()=>{
+pair=createPair({openDialog,currentQuestion,questions,resetGame:()=>{
   reset();setExpanded(false);setQuestion()
 }})
 $('pair').onclick=$('manage').onclick=()=>pair.open()

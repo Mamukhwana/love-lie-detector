@@ -1,5 +1,6 @@
 import {track} from './metrics.js'
-import {publish,watch} from './presence.js'
+import {openDuo,checkConnection} from './duo.js'
+import {renderDuoReport} from './duo-report.js'
 import {createChallenge,openChallenge,saveReport,deleteChallenge,parseLink} from './exchange.js'
 import {renderReport} from './report.js'
 
@@ -35,10 +36,10 @@ function input(label,placeholder,length,parent=content,value=''){
   wrap.append(field);parent.append(wrap)
   return field
 }
-function list(questions){
+function list(questions,parent=content){
   const ol=el('ol',null,'prompts')
   for(const question of questions)ol.append(el('li',question))
-  content.append(ol)
+  parent.append(ol)
 }
 const expiry=time=>new Date(time).toLocaleString(undefined,{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})
 const historyKey='love.detector.reports.v1'
@@ -56,14 +57,11 @@ function errorText(e){
   return e.status?e.message:'This action could not finish. Open the link in your browser and try again.'
 }
 
-export function createPair({openDialog,resetGame,currentQuestion,questions,startSharedCamera}){
+export function createPair({openDialog,resetGame,currentQuestion,questions}){
   let turn=null,localResult=null,timer,revision=0,busy=false
-  let publisher,viewer
-  function endBroadcast(){publisher?.close();publisher=null}
-  function endViewing(){viewer?.close();viewer=null}
   function clearRefresh(){clearTimeout(timer);revision++}
   function screen(title,large=false){
-    endBroadcast();clearRefresh()
+    clearRefresh()
     openDialog(title,'')
     modal.classList.add('two')
     modal.classList.toggle('wide',large)
@@ -93,14 +91,8 @@ export function createPair({openDialog,resetGame,currentQuestion,questions,start
     }
   }
   modal.addEventListener('cancel',e=>{if(busy)e.preventDefault()})
-  modal.addEventListener('close',()=>{if(!modal.open){clearRefresh();if(!turn?.sharing)endBroadcast()}})
-  function newPair(){
-    screen('Two players')
-    note('Ask the same questions on two phones or take turns on this device. Each question runs for 10 seconds. The next one appears automatically after a short countdown.')
-    const names=el('div',null,'aliases')
-    content.append(names)
-    const host=input('Your name','Player 1',32,names)
-    const guest=input('Their name','Player 2',32,names)
+  modal.addEventListener('close',()=>{if(!modal.open)clearRefresh()})
+  function questionEditor(first){
     const head=el('div',null,'setup-heading')
     const count=el('span')
     const box=el('div',null,'custom-list')
@@ -110,7 +102,7 @@ export function createPair({openDialog,resetGame,currentQuestion,questions,start
     content.append(head,box)
     function update(){
       const n=box.children.length
-      count.textContent='Questions · '+n+'/8'
+      count.textContent='Your questions · '+n+'/8'
       add.disabled=n>=8
       if(box.nextElementSibling?.classList.contains('text-btn'))box.nextElementSibling.disabled=n>=8
       ;[...box.children].forEach((line,i)=>{
@@ -131,7 +123,7 @@ export function createPair({openDialog,resetGame,currentQuestion,questions,start
       line.append(el('span'),field,remove);box.append(line);update()
       if(focus)field.focus()
     }
-    addQuestion(currentQuestion())
+    addQuestion(first)
     const suggest=button('Suggest a question',()=>{
       const fields=[...box.querySelectorAll('textarea')]
       const empty=fields.find(field=>!field.value.trim())
@@ -142,28 +134,42 @@ export function createPair({openDialog,resetGame,currentQuestion,questions,start
       else addQuestion(text,true)
     })
     box.after(suggest)
-    const options=()=>{
+    return ()=>{
       const prompts=[]
       for(const field of box.querySelectorAll('textarea')){
         const text=field.value.trim().replace(/\s+/g,' ')
         if(!text){field.setCustomValidity('Enter a question or remove this row.');field.reportValidity();return}
         prompts.push(text)
       }
-      return {host:host.value.trim()||'Player 1',guest:guest.value.trim()||'Player 2',questions:prompts}
+      return prompts
     }
-    note('Invitation links expire in 7 days. The other player reviews their results before sharing. Only the host can choose to share live video.','notice')
-    function configured(config,mode){
-      for(const question of config.questions){
-        track('question',{mode,question,kind:questions.includes(question)?'preset':'custom'})
-      }
+  }
+  function configured(prompts,mode){
+    for(const question of prompts){
+      track('question',{mode,question,author:true,kind:questions.includes(question)?'preset':'custom'})
     }
+  }
+  function newPair(){
+    screen('Two players')
+    note('You ask first. Your partner has 10 seconds to answer each question on camera. Then you swap roles and they ask you.')
+    const names=el('div',null,'aliases')
+    content.append(names)
+    const host=input('Your name','Player A',32,names)
+    const guest=input('Their name','Player B',32,names)
+    const readQuestions=questionEditor(currentQuestion())
+    function options(){
+      const prompts=readQuestions()
+      if(!prompts)return
+      return {host:host.value.trim()||'Player A',guest:guest.value.trim()||'Player B',questions:prompts}
+    }
+    note('Invite someone for a live call or play separately. On one device, you take turns with this same list.','notice')
     const create=primary('Create invitation',()=>{
       const config=options()
       if(!config)return
       submit(create,'Creating…',async valid=>{
         const links=await createChallenge(config)
         track('invitation',{mode:'host'})
-        configured(config,'host')
+        configured(config.questions,'host')
         remember(links.hostLink,links.expires)
         if(!valid())return
         changeLink(links.hostLink)
@@ -172,7 +178,7 @@ export function createPair({openDialog,resetGame,currentQuestion,questions,start
     })
     row(secondary('Play on one device',()=>{
       const config=options()
-      if(config){configured(config,'together');changeLink();start(config,'host',null)}
+      if(config){configured(config.questions,'together');changeLink();start(config,'host',null)}
     }),create)
     const previous=saved()
     if(localResult||previous.length){
@@ -200,34 +206,67 @@ export function createPair({openDialog,resetGame,currentQuestion,questions,start
     const line=row(copy)
     line.classList.add('links')
     if(invite&&navigator.share)line.append(primary('Share invitation',async()=>{
-      try{await navigator.share({title:'Love Lie Detector',text:'Take my 10-second expression challenge.',url})}
+      try{await navigator.share({title:'Love Lie Detector',text:'Join my Love Lie Detector game. I ask first, then you take over.',url})}
       catch(e){if(e.name!=='AbortError')copy.textContent='Copy invitation instead'}
     }))
   }
+  function liveControls(data,link,prepare){
+    const host=data.role==='host'
+    const join=primary('Join game',()=>{
+      const myQuestions=prepare()
+      if(!myQuestions)return
+      if(!host)configured(myQuestions,'guest')
+      // Open directly from this gesture for mobile camera, mic and audio playback.
+      clearRefresh()
+      resetGame()
+      modal.close()
+      openDuo({data,link,myQuestions,onLeave:()=>load(link),onHome:()=>changeLink(),
+        onAgain:()=>{changeLink();newPair()}})
+    })
+    const check=button('Check connection',()=>checkConnection(link,check))
+    check.classList.add('duo-check')
+    const title=el('div',null,'duo-connect')
+    title.append(el('strong','Live video call'),check)
+    content.append(title)
+    note('Joining shares your camera and mic both ways. Both see the answerer’s expression readings, pitch, optional answers and results. No audio or video is recorded.','notice')
+    note('The host can reopen the encrypted report until '+expiry(data.expires)+'. Direct calls can reveal your network address. Play with someone you trust.','duo-privacy')
+    row(join)
+  }
+  function later(data,link){
+    const play=secondary('Play later',()=>start(data,data.role,link))
+    row(play).classList.add('duo-later')
+    note('Play separately without a call and review results before sharing. Choose the same mode on both phones.','duo-privacy')
+  }
   function dashboard(data,link){
-    const hasReport=!!(data.hostReport||data.guestReport)
+    const hasReport=!!(data.hostReport||data.guestReport||data.duoReport)
     screen(hasReport?'Challenge report':'Your invitation',hasReport)
-    const check=button('Refresh',()=>load(link))
-    const line=el('div',null,'wait-line')
-    const reportStatus=el('span',data.guestDone?data.guest+' shared a report':'No report from '+data.guest+' yet')
-    line.append(reportStatus,check)
-    content.append(line)
-    const take=primary('Take my test',()=>start(data,'host',link))
-    if(!data.guestDone){
-      linkControls(data.guestLink,true)
-      const guidance=note('Send the invitation first, then tap Go live. Keep this page open while sharing.')
-      publisher=publish(content,link,(active,state)=>{
-        check.disabled=active
-        take.disabled=state==='starting'
-        reportStatus.textContent=state==='connected'?'Live with '+data.guest:'No report from '+data.guest+' yet'
-        guidance.textContent=active
-          ? 'You can both start independently. Your camera stays live during your test. Tap Stop live for a private turn.'
-          : 'Send the invitation first, then tap Go live. Keep this page open while sharing.'
-      })
+    if(data.duoReport){
+      const summary=el('div',null,'duo-saved')
+      content.append(summary)
+      renderDuoReport(summary,data.duoReport)
+    }else{
+      if(!data.guestDone){
+        note('Send this link to '+data.guest+'. Keep the private report link for yourself.')
+        linkControls(data.guestLink,true)
+        if(!hasReport){
+          note('Both tap Join game. You ask first, then '+data.guest+' takes over.')
+          liveControls(data,link,()=>data.questions)
+        }
+      }
+      if(!data.hostReport)later(data,link)
+      if(hasReport)renderReport(content,data)
+      else{
+        const deck=el('details',null,'saved-links')
+        deck.append(el('summary','Your questions · '+data.questions.length))
+        content.append(deck)
+        list(data.questions,deck)
+      }
+      if(!data.guestDone){
+        const line=el('div',null,'wait-line')
+        line.append(el('span','Reports update automatically'),button('Refresh',()=>load(link)))
+        content.append(line)
+      }
     }
-    if(!data.hostReport)row(take)
-    if(hasReport)renderReport(content,data)
-    else list(data.questions)
     note('Keep the report link private. Anyone with it can read results or close the invitation. Save it before leaving this tab. Both links expire '+expiry(data.expires)+'.','notice')
     linkControls(link,false)
     row(button('New challenge',newPair),button('Close invitation',()=>{
@@ -239,7 +278,7 @@ export function createPair({openDialog,resetGame,currentQuestion,questions,start
       }))
       row(secondary('Keep it',()=>dashboard(data,link)),remove)
     },'text-btn danger'))
-    if(!data.guestDone){
+    if(!data.guestDone&&!data.duoDone){
       const id=revision
       const poll=async()=>{
         if(!modal.open||id!==revision)return
@@ -247,7 +286,7 @@ export function createPair({openDialog,resetGame,currentQuestion,questions,start
           try{
             const fresh=await openChallenge(link)
             if(id!==revision||!modal.open)return
-            if(fresh.guestDone||!!fresh.hostReport!==!!data.hostReport){dashboard(fresh,link);return}
+            if(fresh.duoDone||fresh.guestDone||!!fresh.hostReport!==!!data.hostReport){dashboard(fresh,link);return}
           }catch(e){
             if(id!==revision)return
             if(e.status===404){remember(link,null);unavailable(e,link);return}
@@ -273,18 +312,20 @@ export function createPair({openDialog,resetGame,currentQuestion,questions,start
       changeLink(link)
       if(data.role==='host'){
         remember(link,data.expires);dashboard(data,link)
-      }else if(data.guestDone){
-        screen('Report already shared')
+      }else if(data.duoDone||data.guestDone){
+        screen('Game complete')
         note('This invitation has been used. Ask for a new invitation to play again.')
         row(primary('Done',()=>{changeLink();modal.close()}))
       }else{
         screen('You’re invited')
-        note(data.host+' invited '+data.guest+' to take a Love Lie Detector test. Each question runs for 10 seconds. The next one appears automatically.')
-        list(data.questions)
-        note('Only play if you want to. You’ll review your answers and expression readings before deciding whether to share them with the host. Camera and sound stay on your device.','notice')
-        note('Just for fun. Expressions can’t show if someone is lying. This link expires '+expiry(data.expires)+'.')
-        note('Join live to see '+data.host+' while you answer. You can start your test while video connects. Only the host shares video. Join with someone you trust, as a direct connection can reveal your network address. Encrypted video can also travel through a relay.')
-        row(secondary('Take the test',()=>start(data,'guest',link)),primary('Join live',()=>start(data,'guest',link,true)))
+        if(!data.hostDone){
+          note(data.host+' asks first. You have 10 seconds per answer. Choose what to ask when you swap roles.')
+          const starter=questions.find(q=>!data.questions.includes(q))||questions[0]
+          const readQuestions=questionEditor(starter)
+          liveControls(data,link,readQuestions)
+        }else note(data.host+' chose to play separately. You can take your turn now.')
+        later(data,link)
+        note('Just for fun. Expressions can’t prove someone is lying. This invitation expires '+expiry(data.expires)+'.','duo-privacy')
         row(button('Decline',()=>{changeLink();modal.close()}))
       }
     }catch(e){
@@ -294,22 +335,16 @@ export function createPair({openDialog,resetGame,currentQuestion,questions,start
     }
   }
 
-  function start(data,role,link,live=false){
-    endViewing();clearRefresh()
-    const sharing=!!(role==='host'&&link&&publisher?.stream)
-    if(sharing)publisher.moveToStage()
-    else endBroadcast()
-    turn={data,role,link,rounds:[],step:'camera',sharing}
+  function start(data,role,link){
+    clearRefresh()
+    turn={data,role,link,rounds:[],step:'camera'}
     enterCamera()
-    if(sharing)startSharedCamera()
-    if(live)viewer=watch(link,data.host)
   }
   function enterCamera(){
     turn.step='camera';modal.close();resetGame()
     if($('stage').getBoundingClientRect().top<0)window.scrollTo(0,0)
   }
   function discard(){
-    endViewing()
     const {link,role}=turn
     turn=null;resetGame()
     if(role==='host'&&link)load(link)
@@ -376,6 +411,7 @@ export function createPair({openDialog,resetGame,currentQuestion,questions,start
     else newPair()
   }
   function onLink(){
+    if($('duo')?.open)return
     if(!/^#(invite|report)=/.test(location.hash))return
     if(turn){
       changeLink(turn.link||'')
@@ -387,9 +423,6 @@ export function createPair({openDialog,resetGame,currentQuestion,questions,start
   return {
     open,onLink,
     get busy(){return busy},
-    get waitingForHost(){return !!viewer?.waiting},
-    get hostStream(){return turn?.sharing?publisher?.stream:null},
-    stopSharing(){if(turn?.sharing)endBroadcast()},
     get active(){return !!turn},
     get inCamera(){return turn?.step==='camera'},
     get mode(){return turn?(turn.link?turn.role:'together'):'solo'},
@@ -402,7 +435,6 @@ export function createPair({openDialog,resetGame,currentQuestion,questions,start
     finish(summary){
       turn.rounds.push({...summary,answer:''})
       if(turn.rounds.length<turn.data.questions.length)return true
-      endViewing()
       turn.report={rounds:turn.rounds,completedAt:Date.now()}
       turn.step='review'
       resetGame();review()

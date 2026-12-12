@@ -86,18 +86,32 @@ function config({host='',guest='',questions}={}) {
   if (!Array.isArray(questions) || questions.length < 1 || questions.length > 8) fail('Choose 1 to 8 questions.')
   return {host:clean(host,32), guest:clean(guest,32), questions:questions.map(q=>clean(q,110,true))}
 }
+function roundSummary(row, answerLimit) {
+  const {verdict,observation,peaks,pitch=null,answer=''} = row || {}
+  if (!['Truth!','Bluff!'].includes(verdict) || !Array.isArray(peaks) || peaks.length !== 3 ||
+    ![...peaks].every(n=>Number.isInteger(n)&&n>=0&&n<=100) ||
+    (pitch !== null && (!Number.isInteger(pitch) || pitch < 65 || pitch > 500))) fail('Invalid round summary.')
+  // Only explicitly allowed summary fields are shared. No frames, audio or samples.
+  return {verdict,observation:clean(observation,240,true),peaks:[...peaks],pitch,answer:clean(answer,answerLimit)}
+}
 function summary(value, count) {
   if (!Number.isSafeInteger(value?.completedAt) || value.completedAt <= 0 || value.completedAt > 8640000000000000 ||
       !Array.isArray(value.rounds) || value.rounds.length !== count) fail('Finish every question before sharing your report.')
-  const rounds = value.rounds.map(row=>{
-    const {verdict,observation,peaks,pitch=null,answer=''} = row || {}
-    if (!['Truth!','Bluff!'].includes(verdict) || !Array.isArray(peaks) || peaks.length !== 3 ||
-      !peaks.every(n=>Number.isInteger(n)&&n>=0&&n<=100) ||
-      (pitch !== null && (!Number.isInteger(pitch) || pitch < 65 || pitch > 500))) fail('Invalid round summary.')
-    // Only explicitly allowed summary fields are shared. No frames, audio or samples.
-    return {verdict,observation:clean(observation,240,true),peaks,pitch,answer:clean(answer,180)}
-  })
+  const rounds = Array.from(value.rounds,row=>roundSummary(row,180))
   return {rounds,completedAt:value.completedAt}
+}
+function duoSummary(value, questions) {
+  const rows = value?.rounds
+  if (!Array.isArray(rows) || rows.length <= questions.length || rows.length > questions.length+8)
+    fail('Both players must ask between one and eight questions.')
+  const rounds = Array.from(rows,(row,i)=>{
+    const asker = i < questions.length ? 'host' : 'guest'
+    const question = clean(row?.question,110,true)
+    if (row.asker !== asker || (asker === 'host' && question !== questions[i]))
+      fail('The live rounds do not match this invitation.')
+    return {asker,question,...roundSummary(row,24)}
+  })
+  return {rounds}
 }
 
 export async function createChallenge(options) {
@@ -124,13 +138,34 @@ export async function openChallenge(link) {
   }
   if (owner && data.hostReport) result.hostReport = summary(await read(data.hostReport,secret,'host-result'),count)
   if (owner && data.guestReport) result.guestReport = summary(await read(data.guestReport,guest,'guest-result'),count)
+  if (!owner && data.hostDone) result.hostDone=true
+  if (data.duoDone) {
+    result.duoDone = true
+    if (owner) {
+      const report = duoSummary(await read(data.duoReport,secret,'duo-result'),setup.questions)
+      result.duoReport = {host:setup.host,guest:setup.guest,...report}
+    }
+  }
   return result
+}
+
+export async function saveDuoReport(link,report) {
+  const {role,secret} = parseLink(link)
+  if (role !== 'host') fail('Only the host can save a live report.',403)
+  const current = await openChallenge(link)
+  if (current.duoDone || current.guestDone || current.hostReport) fail('This invitation already has a report.',409)
+  const payload = duoSummary(report,current.questions)
+  const box = await seal(payload,secret,'duo-result')
+  if (box.length > 32000) fail('The live report is too large.',413)
+  await send({op:'saveDuo',role,proof:await proof(secret,role),box})
+  return true
 }
 
 export async function saveReport(link,report) {
   const {role,secret} = parseLink(link)
   const current = await openChallenge(link)
-  if (role === 'guest' ? current.guestDone : current.hostReport) fail('This report has already been submitted.',409)
+  if (current.duoDone || (role === 'guest' ? current.guestDone : current.hostReport))
+    fail('This report has already been submitted.',409)
   const payload = summary(report,current.questions.length)
   await send({op:'save',role,proof:await proof(secret,role),box:await seal(payload,secret,role+'-result')})
   return true
