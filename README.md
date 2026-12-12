@@ -80,7 +80,7 @@ VALUES ('REPLACE_WITH_VERIFIED_DEVICE_CODE',(unixepoch()+2592000)*1000);
 
 Choose **Check access**. The device cookie expires after 30 days. **Sign out** revokes that browser. To revoke an inaccessible device, delete its digest from `usage_admins`. The dashboard cannot approve itself.
 
-Google Analytics is separate from the private dashboard. Set `GA_MEASUREMENT_ID` in the Pages production environment to override the public measurement ID. If there is no valid ID, only the first-party counters operate. An opted-in browser loads a separate, fixed-address frame. It sends Google the game mode, event name and preset/custom category, with advertising features disabled. Exact text stays out of Google events.
+The Love Lie Detector staging web stream uses GA4 measurement ID `G-J7N8C2VHZ6`. Google Analytics is separate from the private dashboard. Set `GA_MEASUREMENT_ID` in the Pages production environment to override the public measurement ID. If there is no valid ID, only the first-party counters operate. An opted-in browser loads a separate, fixed-address frame. It sends Google the game mode, event name and preset/custom category, with advertising features disabled. Exact text stays out of Google events.
 
 ## Cloudflare staging
 
