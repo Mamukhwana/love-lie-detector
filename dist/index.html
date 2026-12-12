@@ -6,6 +6,9 @@
   <meta name="theme-color" content="#0d0c10">
   <meta name="description" content="Pick a question, give your answer and watch your expressions change. A playful camera game that runs on your device.">
   <title>Love Lie Detector</title>
+  <link rel="preload" as="fetch" crossorigin href="./vendor/face_landmarker.task">
+  <link rel="modulepreload" href="./app.js">
+  <link rel="modulepreload" href="./loader.js">
   <link rel="icon" href="./assets/heart.svg">
   <link rel="preload" as="font" type="font/woff2" crossorigin href="./assets/sans.woff2">
   <link rel="stylesheet" href="./style.css">
@@ -104,6 +107,6 @@
   </dialog>
   <div id="toast" role="status" hidden></div>
   <noscript>Enable JavaScript to run the expression tracker.</noscript>
-  <script type="module" src="./app.js?v=3"></script>
+  <script type="module" src="./app.js"></script>
 </body>
 </html>

@@ -1,5 +1,6 @@
 import {createPair} from './challenge.js'
 import {tracker} from './loader.js'
+import {startupSummary} from './startup.js'
 import {icon} from './icons.js'
 import {face,sparks,timeline} from './visuals.js'
 import {preview} from './portrait.js'
@@ -175,19 +176,24 @@ function prepareTracker(){
   hint()
   tracker.retry().catch(()=>{})
 }
-let engineInfo
+let engineInfo,initialStartup
 function updateEngine(info){
   engineInfo=info
+  if(info.state==='ready'&&initialStartup===undefined)initialStartup=startupSummary()
   const label=info.state==='ready'?info.engine+' · Ready':info.detail
   $('engine').textContent=label
   $('engine').dataset.state=info.state
   $('engine').title='How face tracking loads'
-  if($('loadedEngine'))$('loadedEngine').textContent=label
+  if($('loadedEngine')){
+    $('loadedEngine').textContent=label
+    $('startupInfo').hidden=info.state!=='ready'||!initialStartup
+    $('startupText').textContent=initialStartup||''
+  }
   if(mode==='preview')controls()
 }
 $('engine').onclick=()=>{
   openDialog('Face tracker',`
-    <p class="notice" id="loadedEngine"></p>
+    <p class="notice"><strong id="loadedEngine"></strong><span id="startupInfo" hidden><br><span id="startupText"></span></span></p>
     <p><strong>MediaPipe Tasks Vision 0.10.21</strong> loads a WebAssembly runtime and the Face Landmarker v1 model from this site. If WebGL is unavailable or the tracker fails, <strong>LiteRT.js 2.6.0</strong> runs the model on the CPU.</p>
     <p>We test the tracker on the sample portrait and then a blank frame. Your camera stays off until you start it. A live face must be visible to begin a test.</p>
     <p>Web Audio runs only if you turn on the mic. No video or sound is uploaded.</p>
