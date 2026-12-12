@@ -1,3 +1,4 @@
+import {startRelay} from './relay.js'
 import {readSignal, writeSignal} from './exchange.js'
 
 const cannotConnect = 'Live video could not connect. Try a different Wi-Fi or mobile network.'
@@ -30,7 +31,7 @@ function gather(pc) {
       pc.onicegatheringstatechange = null
       resolve()
     }
-    const timer = setTimeout(done, 3500)
+    const timer = setTimeout(done, 1800)
     pc.onicegatheringstatechange = () => {
       if (pc.iceGatheringState === 'complete' || pc.signalingState === 'closed') done()
     }
@@ -44,7 +45,32 @@ export function startLive({link, role, video, onState}, signals = {readSignal, w
   let stopped = false, camera, peer, timer, lastMessage
   let local = null, sentAt = 0, id = '', connected = false, lostAt = null
   let connectingAt = null, retries = 0, failedReads = 0, reconnectAt = null
-  let pendingWrite
+  let pendingWrite, relay=null, relayReady=false, attempted=false
+
+  function endRelay(){
+    relay?.stop()
+    relay=null;relayReady=false
+  }
+  function backup(){
+    if(stopped||attempted||connected||!id)return
+    attempted=true
+    state('waiting','Trying an encrypted video relay…')
+    const session=id
+    relay=(signals.startRelay||startRelay)({link,role,id,video,stream:camera,
+      onFrame(){
+        if(stopped||session!==id||connected)return
+        relayReady=true
+        state('connected',host?'Sharing live video via relay. Audio is off.':'Live video via relay.')
+      },
+      onError(){
+        if(stopped||session!==id||connected)return
+        const wasReady=relayReady
+        endRelay()
+        if(wasReady)finish('ended','Live video ended. You can reconnect.')
+        else state('waiting','Trying a direct connection…')
+      }
+    })
+  }
 
   function state(name, detail) {
     if (lastMessage === detail) return
@@ -53,6 +79,7 @@ export function startLive({link, role, video, onState}, signals = {readSignal, w
   }
 
   function closePeer() {
+    endRelay();attempted=false
     const pc = peer
     peer = null
     if (pc) {
@@ -105,11 +132,13 @@ export function startLive({link, role, video, onState}, signals = {readSignal, w
       const status = pc.connectionState || pc.iceConnectionState
       if (status === 'connected' || status === 'completed') {
         connected = true
+        endRelay();attempted=false
         connectingAt = lostAt = reconnectAt = null
         retries = 0
         state('connected', host ? 'Sharing live video. Audio is off.' : 'Live video connected.')
       } else if (['failed', 'disconnected', 'closed'].includes(status)) {
         connected = false
+        if(relayReady)return
         lostAt ??= Date.now()
         state('waiting', 'Reconnecting live video…')
       }
@@ -166,10 +195,14 @@ export function startLive({link, role, video, onState}, signals = {readSignal, w
     } else if (!host && remote?.type === 'offer' && remote.id !== id) {
       await describe('answer', remote)
     }
-    if (stopped || connected) return
+    if (stopped || connected || relayReady) return
+    // Offer and answer are in place. Fall back to encrypted, low-bandwidth
+    // frames over the same HTTPS origin when UDP connectivity is blocked.
+    if (connectingAt !== null && Date.now()-connectingAt>=1800) backup()
 
     // The host alone starts a new negotiation to avoid competing offers.
     const now = Date.now()
+    if(relay)return
     if (host) {
       if (reconnectAt !== null && now - reconnectAt > 30000) return finish('error', cannotConnect)
       if ((lostAt !== null && now - lostAt > 6500) ||
@@ -201,9 +234,9 @@ export function startLive({link, role, video, onState}, signals = {readSignal, w
       if (stopped) return
       if (error.status === 404) return finish('ended', gone, false)
       if (error.status !== 503 || ++failedReads >= 3) return finish('error', cannotConnect)
-      if (!connected) state('waiting', 'Reconnecting live video…')
+      if (!connected&&!relayReady) state('waiting', 'Reconnecting live video…')
     }
-    if (!stopped) timer = setTimeout(tick, connected ? 5000 : 1600)
+    if (!stopped) timer = setTimeout(tick, connected||relayReady ? 5000 : 1250)
   }
 
   async function begin() {

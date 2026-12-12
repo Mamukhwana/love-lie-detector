@@ -142,11 +142,12 @@ export async function deleteChallenge(hostLink) {
   return true
 }
 
+const validSession = id => typeof id === 'string' && /^[a-zA-Z0-9_-]{8,128}$/.test(id)
 function checkSignal(signal,role) {
   const message = 'Invalid video connection details.'
   if (!signal || Object.getPrototypeOf(signal) !== Object.prototype) fail(message)
   const {type,id,sdp} = signal
-  if (typeof id !== 'string' || !/^[a-zA-Z0-9_-]{8,128}$/.test(id)) fail(message)
+  if (!validSession(id)) fail(message)
   if (type === 'stop' && Object.keys(signal).length === 2) return {type,id}
   if (type !== (role === 'host' ? 'offer' : 'answer') || Object.keys(signal).length !== 3 ||
       typeof sdp !== 'string' || !sdp.trim() || utf8.encode(sdp).length > 14*1024) fail(message)
@@ -171,4 +172,17 @@ export async function readSignal(link) {
   const shared = role === 'host' ? await guestOf(secret) : secret
   const peer = role === 'host' ? 'guest' : 'host'
   return checkSignal(await read(box,shared,peer+'-signal'),peer)
+}
+
+export async function relayAccess(link,id) {
+  if (!validSession(id)) fail('Invalid video session.')
+  const {role,secret} = parseLink(link)
+  const shared = role === 'host' ? await guestOf(secret) : secret
+  // Both participants derive the frame key locally. Only a separate opaque
+  // session identifier and the role proof go to the ticket endpoint.
+  const session = await derive(shared,'relay-session-'+id)
+  const key = await keyFor(shared,'relay-video-'+id)
+  const {ticket} = await send({op:'relayTicket',role,proof:await proof(secret,role),session})
+  if (typeof ticket !== 'string' || !/^[a-zA-Z0-9_-]{43}$/.test(ticket)) fail('Could not join live video.',503)
+  return {key,protocol:role+'.'+ticket}
 }

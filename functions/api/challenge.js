@@ -3,6 +3,7 @@
 const HOUR = 3600000
 const TTL = 7 * 24 * HOUR
 const SIGNAL_TTL = 120000
+const TICKET_TTL = 90000
 const REQUEST_LIMIT = 32768
 const encoder = new TextEncoder()
 const keyPattern = /^[a-zA-Z0-9_-]{43}$/
@@ -21,10 +22,13 @@ const invalid = () => reply(400, {error:'Invalid challenge request.'})
 const missing = () => reply(404, {error:'This link is invalid, expired or has been closed.'})
 const unavailable = () => reply(503, {error:'The invitation service is temporarily unavailable. Please try again.'})
 
-async function digest(value) {
-  const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(value)))
+function base64(bytes) {
   return btoa(String.fromCharCode(...bytes)).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '')
 }
+async function digest(value) {
+  return base64(new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(value))))
+}
+export const ticketHash = ticket => digest('live-ticket:' + ticket)
 
 async function setup(db, now) {
   // Cache by isolate. The runtime can supply a new D1 binding object per request.
@@ -41,14 +45,19 @@ async function setup(db, now) {
         host TEXT NOT NULL REFERENCES challenges(host) ON DELETE CASCADE,
         role TEXT NOT NULL, box TEXT NOT NULL, expires INTEGER NOT NULL,
         PRIMARY KEY (host,role))`),
-      db.prepare('CREATE INDEX IF NOT EXISTS signals_expiry ON challenge_signals(expires)')
+      db.prepare('CREATE INDEX IF NOT EXISTS signals_expiry ON challenge_signals(expires)'),
+      db.prepare(`CREATE TABLE IF NOT EXISTS challenge_tickets (
+        host TEXT NOT NULL REFERENCES challenges(host) ON DELETE CASCADE,
+        role TEXT NOT NULL, session TEXT NOT NULL, ticket TEXT UNIQUE NOT NULL,
+        expires INTEGER NOT NULL, PRIMARY KEY (host,role))`),
+      db.prepare('CREATE INDEX IF NOT EXISTS tickets_expiry ON challenge_tickets(expires)')
     ])
     schemaReady = true
   }
 
   // Expiry is enforced in every query even when there is no traffic to run cleanup.
   if (now >= nextSweep) {
-    await db.batch(['challenges','challenge_limits','challenge_signals'].map(table =>
+    await db.batch(['challenges','challenge_limits','challenge_signals','challenge_tickets'].map(table =>
       db.prepare(`DELETE FROM ${table} WHERE rowid IN
         (SELECT rowid FROM ${table} WHERE expires <= ? ORDER BY expires LIMIT 128)`).bind(now)))
     nextSweep = now + SIGNAL_TTL
@@ -76,6 +85,7 @@ function valid(data) {
   if (!fields || fields.length !== Object.keys(data).length || !fields.every(k => typeof data[k] === 'string')) return false
   if (fields.includes('box') && !boxPattern.test(data.box)) return false
   if (data.op === 'writeSignal' && data.box.length > 24000) return false
+  if (data.op === 'relayTicket' && !keyPattern.test(data.session)) return false
   if (data.op === 'create') return data.box.length <= 8192 && data.host !== data.guest &&
     keyPattern.test(data.host) && keyPattern.test(data.guest)
   return (data.role === 'host' || data.role === 'guest') && keyPattern.test(data.proof)
@@ -86,6 +96,7 @@ const shapes = {
   save:['op','role','proof','box'],
   writeSignal:['op','role','proof','box'],
   readSignal:['op','role','proof'],
+  relayTicket:['op','role','proof','session'],
   delete:['op','role','proof']
 }
 
@@ -108,6 +119,18 @@ async function signal(db, data, auth, role, now) {
   return row ? reply(200,{box:row.box}) : missing()
 }
 
+async function issueTicket(db, auth, role, session, now) {
+  const ticket = base64(crypto.getRandomValues(new Uint8Array(32)))
+  // One pending upgrade per role. Reconnecting replaces the previous ticket.
+  const written = await db.prepare(`INSERT INTO challenge_tickets (host,role,session,ticket,expires)
+    SELECT host,?,?,?,MIN(expires,?) FROM challenges
+    WHERE ${role}=? AND expires>? AND guest_result IS NULL
+    ON CONFLICT(host,role) DO UPDATE SET
+      session=excluded.session,ticket=excluded.ticket,expires=excluded.expires`)
+    .bind(role,session,await ticketHash(ticket),now+TICKET_TTL,auth,now).run()
+  return written.meta.changes ? reply(200,{ticket}) : missing()
+}
+
 async function handle(db, request, data) {
   const now = Date.now()
   await setup(db, now)
@@ -115,6 +138,7 @@ async function handle(db, request, data) {
   const auth = await digest(data.proof)
   const host = data.role === 'host'
   const role = host ? 'host' : 'guest'
+  if (data.op === 'relayTicket') return issueTicket(db,auth,role,data.session,now)
   if (data.op === 'readSignal' || data.op === 'writeSignal') return signal(db,data,auth,role,now)
   if (data.op === 'delete') {
     if (!host) return missing()
@@ -128,8 +152,9 @@ async function handle(db, request, data) {
       WHERE ${role}=? AND expires>? AND ${result} IS NULL`).bind(data.box,auth,now)
     // D1 batches commit atomically. Closing an invitation also cascades on delete.
     const write = host ? await update.run() : (await db.batch([
-      update, db.prepare(`DELETE FROM challenge_signals WHERE host=(
-        SELECT host FROM challenges WHERE guest=? AND guest_result IS NOT NULL)`).bind(auth)
+      update, ...['challenge_signals','challenge_tickets'].map(table =>
+        db.prepare(`DELETE FROM ${table} WHERE host=(
+          SELECT host FROM challenges WHERE guest=? AND guest_result IS NOT NULL)`).bind(auth))
     ]))[0]
     if (write.meta.changes) return reply(200, {ok:true})
     const exists = await db.prepare(`SELECT 1 FROM challenges WHERE ${role}=? AND expires>?`).bind(auth,now).first()
@@ -171,7 +196,7 @@ export async function onRequest({request, env}) {
   try { return await handle(env.DB,request,data) }
   catch (error) {
     // A replaced or reset database can reuse a warm isolate.
-    if (schemaReady && /no such table: challenge(s|_limits|_signals)\b/i.test(error.message)) {
+    if (schemaReady && /no such table: challenge(s|_limits|_signals|_tickets)\b/i.test(error.message)) {
       schemaReady = false
       nextSweep = 0
       try { return await handle(env.DB,request,data) } catch {}

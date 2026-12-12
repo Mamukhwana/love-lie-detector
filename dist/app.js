@@ -1,3 +1,4 @@
+import {questions} from './questions.js'
 import {createPair} from './challenge.js'
 import {tracker} from './loader.js'
 import {startupSummary} from './startup.js'
@@ -9,28 +10,14 @@ import {VoiceMeter} from './audio.js'
 
 const $=id=>document.getElementById(id)
 const portrait=$('portrait'),video=$('video'),modal=$('modal'),content=$('content')
-const questions=[
-  'Do you still have feelings for your ex?',
-  'Have you ever pretended to be busy to avoid a date?',
-  'Did you fall for me first?',
-  'Have you ever rehearsed a message before sending it to me?',
-  'Would you go on a second date with me?',
-  'Have you ever had a crush on a friend?',
-  'Was it love at first sight?',
-  'Do you ever go back and read our first messages?',
-  'Have you told your friends about me?',
-  'Did you look me up before our first date?',
-  'Have you ever stayed up late just to talk to me?',
-  'Do you have a secret nickname for me?'
-]
 let q=0,custom='',recent=[],showPoints=true,mode='preview',reading=null
 let stream=null,mirror=true,version=0,raf,toastHandle,previousFrame=-1
-let elapsed=0,previousTick=null,lostAt=null,samples=[],trace=[],pitchPending=false
+let elapsed=0,countdown=0,previousTick=null,lostAt=null,samples=[],trace=[],pitchPending=false
 const meter=new VoiceMeter(()=>{syncMic();notify('Microphone disconnected. Face tracking is still on.')})
 let pair
 const currentQuestion=()=>pair?.current?.question||custom||questions[q]
-const running=()=>mode==='demo'||mode==='round'
-const camActive=()=>mode==='ready'||mode==='round'
+const running=()=>mode==='demo'||mode==='round'||mode==='between'
+const camActive=()=>mode==='ready'||mode==='round'||mode==='between'
 const seconds=n=>String(n).padStart(2,'0')
 function notify(text){
   clearTimeout(toastHandle);$('toast').textContent=text;$('toast').hidden=false
@@ -78,11 +65,13 @@ function controls(){
     items.push(action('cancel','Cancel','close'))
   }else if(mode==='ready'){
     items.push(action('begin','Start test','pulse',true),action('stop','Stop camera','stop'))
-    items[0].disabled=!reading||tracker.state!=='ready'
+    items[0].disabled=!reading||tracker.state!=='ready'||!!pair?.waitingForHost
   }else items.push(action('cancel',mode==='demo'?'End demo':'Cancel test','close'))
   $('controls').replaceChildren(...items)
   $('engine').hidden=mode!=='preview'
-  $('meter').hidden=!running()
+  $('meter').hidden=!running()||mode==='between'
+  $('stage').classList.toggle('between',mode==='between')
+  $('question').classList.toggle('arriving',mode==='between')
   $('edit').disabled=$('shuffle').disabled=running()||mode==='starting'
   $('edit').hidden=$('shuffle').hidden=!!pair?.active
   $('manage').hidden=!pair?.active
@@ -109,7 +98,7 @@ function syncMic(){
   $('mic').setAttribute('aria-label',$('mic').title)
   $('pitch').hidden=!on
   if(!on)$('pitch').textContent=''
-  if($('begin'))$('begin').disabled=!reading||pitchPending||tracker.state!=='ready'
+  if($('begin'))$('begin').disabled=!reading||pitchPending||tracker.state!=='ready'||!!pair?.waitingForHost
 }
 function stopMic(){pitchPending=false;meter.stop();syncMic()}
 $('mic').onclick=async()=>{
@@ -126,14 +115,14 @@ function consume(result,now){
   if(meter.active)$('pitch').textContent=(audio.hz?audio.hz+' Hz':'— Hz')+' · '+Math.round(audio.db)+' dBFS'
   reading=result
   paint()
-  if($('begin'))$('begin').disabled=!reading||pitchPending||tracker.state!=='ready'
+  if($('begin'))$('begin').disabled=!reading||pitchPending||tracker.state!=='ready'||!!pair?.waitingForHost
   if(!reading){
     if(trace.length){trace=[];sparks(trace)}
     state('Finding face','wait')
     if(!lostAt)lostAt=now
-    hint(mode==='round'?'Paused · Bring your face back into view':'Centre your face in good lighting')
+    hint(mode!=='ready'?'Paused · Bring your face back into view':'Centre your face in good lighting')
     previousTick=null
-    if(mode==='round'&&now-lostAt>15000){
+    if((mode==='round'||mode==='between')&&now-lostAt>15000){
       ready();notify('Test cancelled because the face left the frame.')
     }
     return
@@ -143,7 +132,20 @@ function consume(result,now){
   trace.push({values})
   if(trace.length>64)trace.shift()
   if(mode==='ready'){
-    state('Tracking','live');hint();sparks(trace);return
+    state('Tracking','live')
+    hint(pair?.waitingForHost?'Waiting for live video. Tap Leave live to play without it.':'')
+    sparks(trace);return
+  }
+  if(mode==='between'){
+    countdown=advanceTimer(countdown,previousTick,now)
+    previousTick=now
+    if(countdown<3000){
+      state('Next in '+Math.ceil((3000-countdown)/1000)+'s','wait')
+      hint($('questionCopy')?'Get ready…':currentQuestion())
+      sparks(trace);return
+    }
+    startRound()
+    if(mode!=='round')return
   }
   elapsed=advanceTimer(elapsed,previousTick,now)
   previousTick=now
@@ -196,7 +198,8 @@ $('engine').onclick=()=>{
     <p class="notice"><strong id="loadedEngine"></strong><span id="startupInfo" hidden><br><span id="startupText"></span></span></p>
     <p><strong>MediaPipe Tasks Vision 0.10.21</strong> loads a WebAssembly runtime and the Face Landmarker v1 model from this site. If WebGL is unavailable or the tracker fails, <strong>LiteRT.js 2.6.0</strong> runs the model on the CPU.</p>
     <p>We test the tracker on the sample portrait and then a blank frame. Your camera stays off until you start it. A live face must be visible to begin a test.</p>
-    <p>Web Audio runs only if you turn on the mic. No video or sound is uploaded.</p>
+    <p>478 facial landmarks and 52 expression scores let us measure a smile, eye openness, brow lift and head tilt. Web Audio runs only if you turn on the mic.</p>
+    <p>Your test video and audio stay on this device. Hosts can separately choose to share a silent live video with their guest.</p>
     <div class="actions"><button id="reload" class="pill glass">Reload page</button><button class="pill primary" id="back">Back</button></div>`)
   updateEngine(engineInfo)
   $('reload').onclick=()=>location.reload()
@@ -288,7 +291,8 @@ async function startCamera(userFacing=true){
   }
 }
 function startRound(){
-  if(tracker.state!=='ready'||!reading||mode!=='ready'||pitchPending)return
+  if(tracker.state!=='ready'||!reading||!['ready','between'].includes(mode)||pitchPending||(mode==='ready'&&pair?.waitingForHost))return
+  if(mode==='ready'&&pair.active&&window.matchMedia('(max-width: 760px)').matches)setExpanded(true)
   mode='round';samples=[];elapsed=0;previousTick=lostAt=null;controls();graphs()
   hint('Relax your face');state('Testing · 10s','live')
 }
@@ -327,7 +331,18 @@ function demo(){
 function finish(isDemo){
   const summary=summarise(samples)
   if(!summary){reset();notify('No complete round. Try again.');return}
-  if(!isDemo&&pair.active){pair.finish(summary);return}
+  if(!isDemo&&pair.active){
+    if(pair.finish(summary)){
+      // Keep one camera, microphone and detection loop through the entire turn.
+      // Reset only per-question data. Countdown frames never enter scoring.
+      mode='between';elapsed=countdown=0;previousTick=lostAt=null
+      samples=[];trace=[]
+      setQuestion();controls();graphs()
+      state('Next in 3s','wait')
+      hint($('questionCopy')?'Get ready…':currentQuestion())
+    }
+    return
+  }
   const result={...summary,isDemo,question:currentQuestion(),when:new Date()}
   recent.unshift(result);recent.length=Math.min(20,recent.length)
   reset();setExpanded(false);showResult(result)
@@ -340,7 +355,7 @@ $('controls').onclick=e=>{
   if(id==='resume')pair.open()
   if(id==='begin')startRound()
   if(id==='stop')reset()
-  if(id==='cancel')mode==='round'?ready():reset()
+  if(id==='cancel')camActive()?ready():reset()
 }
 const flip=action('flip','','flip')
 flip.className='round glass';flip.title='Switch camera';flip.setAttribute('aria-label',flip.title)
@@ -396,11 +411,11 @@ $('edit').onclick=()=>{
 $('help').onclick=()=>{
   openDialog('How it works',`
     <p><strong>Pick a question.</strong> Shuffle the deck or write your own. Only point the camera at someone who agrees to play.</p>
-    <p><strong>Two players.</strong> Choose up to eight questions. Take turns here or send the invitation to another device. Save your private report link to see shared results.</p>
+    <p><strong>Two players.</strong> Set up to eight questions. Take turns here or send an invitation. Use Go live to let your guest see you. They can choose Join live or play independently. Save your private report link to see shared results.</p>
     <p><strong>Start the camera.</strong> Keep one face in view. Tap an eye or mouth close-up to enlarge it. Turn on the mic before the test if you want pitch and volume readings.</p>
-    <p><strong>Start a 10-second test.</strong> Relax for the first second, then answer. The timeline shows facial movement or, with the mic on, sound level. The percentages show expression intensity.</p>
+    <p><strong>Start a 10-second test.</strong> Relax for the first second, then answer. The timeline shows facial movement or, with the mic on, sound level. The percentages show expression intensity. Questions advance automatically after a three-second countdown. Add typed answers during review.</p>
     <p><strong>The game rule</strong> gives “Bluff!” if your smile or brow lift shifts by at least 25 points for 0.3 seconds. Otherwise you get “Truth!”. The demo uses simulated readings.</p>
-    <p class="notice">This game can’t detect lies or feelings. Video and sound are processed on this device and never recorded. Reloading clears solo history. Invitation links and shared reports expire after seven days.</p>
+    <p class="notice">This game can’t detect lies or feelings. Expression analysis runs locally. Only hosts who select Go live transmit video. The game does not record it. Reloading clears solo history. Invitation links and shared reports expire after seven days.</p>
     <div class="actions"><button class="pill primary" id="understood">Got it</button></div>`)
   $('understood').onclick=()=>modal.close()
 }

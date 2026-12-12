@@ -2,7 +2,8 @@ import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {DatabaseSync} from 'node:sqlite'
 import {onRequest} from '../functions/api/challenge.js'
-import {createChallenge,openChallenge,saveReport,deleteChallenge,parseLink,readSignal,writeSignal} from '../dist/exchange.js'
+import {onRequest as upgrade,resolveTicket} from '../functions/api/live.js'
+import {createChallenge,openChallenge,saveReport,deleteChallenge,parseLink,readSignal,writeSignal,relayAccess} from '../dist/exchange.js'
 
 const origin = 'https://love-lie-detector.pages.dev'
 const api = origin + '/api/challenge'
@@ -233,4 +234,113 @@ test('signaling enforces roles, size, per-write expiry, guest submission and inv
   now++
   await assert.rejects(readSignal(another.guestLink),{status:404})
   await assert.rejects(writeSignal(another.guestLink,answer),{status:404})
+})
+
+test('relay keys match within a pair and session, each ticket is opaque, role-bound and single-use', async t=>{
+  const {db,DB,history,post}=fixture(t)
+  const {hostLink,guestLink,expires}=await createChallenge(setup)
+  const host=await relayAccess(hostLink,offer.id)
+  const guest=await relayAccess(guestLink,offer.id)
+  assert.match(host.protocol,/^host\.[\w-]{43}$/)
+  assert.match(guest.protocol,/^guest\.[\w-]{43}$/)
+  const guestRequest=history.at(-1).request
+  assert.equal((await post({...guestRequest,role:'host'})).status,404)
+  assert.equal((await post({...guestRequest,session:'short'})).status,400)
+  assert.equal(host.key.extractable,false)
+  const params={name:'AES-GCM',iv:crypto.getRandomValues(new Uint8Array(12))}
+  const bytes=new Uint8Array([1,2,3])
+  const sealed=await crypto.subtle.encrypt(params,host.key,bytes)
+  assert.deepEqual(new Uint8Array(await crypto.subtle.decrypt(params,guest.key,sealed)),bytes)
+  const pending=db.prepare('SELECT * FROM challenge_tickets').all()
+  assert.equal(pending.length,2)
+  const stored=JSON.stringify(pending)
+  for(const value of [host.protocol.split('.')[1],guest.protocol.split('.')[1],guestRequest.proof,
+    offer.id,parseLink(hostLink).secret,parseLink(guestLink).secret]) assert.ok(!stored.includes(value))
+  assert.ok(!JSON.stringify(history).includes(offer.id))
+  assert.equal(await resolveTicket(DB,guest.protocol.replace('guest.','host.')),null)
+  const claims=await Promise.all([resolveTicket(DB,host.protocol),resolveTicket(DB,host.protocol)])
+  assert.equal(claims.filter(Boolean).length,1)
+  const one=claims.find(Boolean)
+  const two=await resolveTicket(DB,guest.protocol)
+  assert.equal(one.role,'host')
+  assert.equal(two.role,'guest')
+  assert.equal(one.host,two.host)
+  assert.equal(one.session,two.session)
+  assert.equal(one.expires,expires)
+  const later=await relayAccess(hostLink,'another-session')
+  assert.notEqual((await resolveTicket(DB,later.protocol)).session,one.session)
+  await assert.rejects(crypto.subtle.decrypt(params,later.key,sealed))
+  const other=await relayAccess((await createChallenge(setup)).guestLink,offer.id)
+  await assert.rejects(crypto.subtle.decrypt(params,other.key,sealed))
+})
+
+test('relay tickets are invalidated on replacement, timeout, submission, closure and challenge expiry', async t=>{
+  const {db,DB}=fixture(t)
+  let now=Date.now()
+  t.mock.method(Date,'now',()=>now)
+  const {hostLink,guestLink}=await createChallenge(setup)
+  await assert.rejects(relayAccess(hostLink,''),{status:400})
+  const first=await relayAccess(hostLink,offer.id)
+  const next=await relayAccess(hostLink,offer.id)
+  assert.notEqual(first.protocol,next.protocol)
+  assert.equal(await resolveTicket(DB,first.protocol),null)
+  now+=90000
+  assert.equal(await resolveTicket(DB,next.protocol),null)
+  const guest=await relayAccess(guestLink,offer.id)
+  await saveReport(guestLink,result)
+  assert.equal(await resolveTicket(DB,guest.protocol),null)
+  await assert.rejects(relayAccess(hostLink,offer.id),{status:404})
+  const again=await createChallenge(setup)
+  const pending=await relayAccess(again.hostLink,offer.id)
+  await deleteChallenge(again.hostLink)
+  assert.equal(await resolveTicket(DB,pending.protocol),null)
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM challenge_tickets').get().n,0)
+  const another=await createChallenge(setup)
+  now=another.expires-1
+  const final=await relayAccess(another.hostLink,offer.id)
+  now++
+  assert.equal(await resolveTicket(DB,final.protocol),null)
+  await assert.rejects(relayAccess(another.guestLink,offer.id),{status:404})
+})
+
+test('same-origin WebSocket upgrades echo a single approved protocol only to the browser',async t=>{
+  const {DB,db}=fixture(t)
+  const {hostLink,expires}=await createChallenge(setup)
+  const {protocol}=await relayAccess(hostLink,offer.id)
+  const ticket=db.prepare('SELECT * FROM challenge_tickets').get()
+  let roomName,forwarded
+  const webSocket={}
+  const LIVE={
+    idFromName(name){roomName=name;return name},
+    get(){return {async fetch(request){
+      forwarded=request
+      return {webSocket,status:101,headers:new Headers()}
+    }}}
+  }
+  // Node's built-in Response excludes the Cloudflare WebSocket upgrade extension.
+  const Native=globalThis.Response
+  globalThis.Response=class extends Native {
+    constructor(body,init) {
+      if(init.status!==101){super(body,init);return}
+      super(body,{headers:init.headers})
+      Object.defineProperty(this,'status',{value:101})
+      this.webSocket=init.webSocket
+    }
+  }
+  t.after(()=>{globalThis.Response=Native})
+  const connect=(extra={})=>upgrade({env:{DB,LIVE},request:new Request(origin+'/api/live',{headers:{
+    Origin:origin, Upgrade:'websocket','Sec-WebSocket-Protocol':protocol,Cookie:'unrelated',...extra
+  }})})
+  assert.equal((await connect({Upgrade:'other'})).status,426)
+  assert.equal((await connect({Origin:'https://example.org'})).status,403)
+  assert.equal((await connect({'Sec-WebSocket-Protocol':protocol+',other'})).status,403)
+  assert.equal(forwarded,undefined)
+  const accepted=await connect()
+  assert.equal(accepted.status,101)
+  assert.equal(accepted.webSocket,webSocket)
+  assert.equal(accepted.headers.get('Sec-WebSocket-Protocol'),protocol)
+  assert.equal(roomName,ticket.host+ticket.session)
+  assert.equal(forwarded.url,'https://internal/host')
+  assert.deepEqual(Object.fromEntries(forwarded.headers),{upgrade:'websocket','x-expires':String(expires)})
+  assert.equal((await connect()).status,403)
 })

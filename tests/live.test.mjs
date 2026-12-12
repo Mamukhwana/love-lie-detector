@@ -217,3 +217,33 @@ test('slow ICE gathering cannot block startup indefinitely', async t => {
   await wait(4000)
   assert.equal(written[0][1].type, 'offer')
 })
+
+test('when direct video stalls, both sides join the same relay without a second camera request',async t=>{
+  const {start,signals,requests,wait,mailbox,peers}=setup(t)
+  const clients=[]
+  signals.startRelay=opts=>{
+    const stop=t.mock.fn()
+    clients.push({...opts,stop})
+    return {stop}
+  }
+  const host=start('host')
+  await flush()
+  const guest=start('guest')
+  await flush()
+  await wait(1500)
+  await wait(2500)
+  assert.equal(clients.length,2)
+  for(const c of clients){
+    assert.equal(c.id,mailbox.host.id)
+    assert.equal(c.stream!=null,c.role==='host')
+    c.onFrame()
+  }
+  await wait(30000)
+  assert.equal(host.last().state,'connected')
+  assert.equal(guest.last().state,'connected')
+  assert.equal(requests.length,1)
+  assert.equal(peers.length,2)
+  for(const peer of peers)peer.change('connected')
+  assert.ok(clients.every(c=>c.stop.mock.callCount()===1))
+  assert.equal(requests.length,1)
+})

@@ -1,0 +1,70 @@
+import {startLive} from './live.js'
+
+// Host and viewer have separate video elements. Neither is a tracking source.
+function mount({root,role,link,name,onActive}){
+  const host=role==='host'
+  root.className='presence '+role
+  root.hidden=false
+  const frame=document.createElement('div')
+  frame.className='live-frame'
+  const video=document.createElement('video')
+  video.id=host?'hostPreview':'hostVideo'
+  video.muted=video.autoplay=video.playsInline=true
+  video.disablePictureInPicture=true
+  video.setAttribute('aria-label',host?'Your live preview':name+' on live video')
+  const tag=document.createElement('span')
+  tag.textContent=host?'You':name
+  frame.append(video,tag)
+  const info=document.createElement('div')
+  const label=document.createElement('strong')
+  label.textContent=host?'Live video':'Join '+name
+  const status=document.createElement('div')
+  status.className='live-detail'
+  status.setAttribute('role','status')
+  const startText=host?'Go live':'Join live'
+  const toggle=document.createElement('button')
+  toggle.type='button';toggle.className='live-toggle'
+  info.append(label,status)
+  root.replaceChildren(frame,info,toggle)
+
+  let controller=null,active=false,closed=false,waiting=false
+  function set({state,detail}){
+    if(closed)return
+    active=['starting','waiting','connected'].includes(state)
+    waiting=state==='starting'||state==='waiting'
+    root.dataset.state=state
+    status.textContent=detail
+    label.textContent=host?'Live video':name
+    tag.textContent=(state==='connected'?'● Live · ':'')+(host?'You':name)
+    frame.hidden=host?!active:state!=='connected'
+    toggle.textContent=active?(host?'Stop live':'Leave live'):startText
+    onActive?.(active)
+  }
+  function join(){
+    if(closed||active)return
+    controller=startLive({link,role,video,onState:set})
+  }
+  toggle.onclick=()=>active?controller.stop():join()
+  function hidden(){
+    if(document.hidden&&active)controller.stop()
+  }
+  document.addEventListener('visibilitychange',hidden)
+  if(host)set({state:'idle',detail:'Share muted video with the invitation holder. Only invite someone you trust. A direct connection can reveal your network address. If needed, encrypted video travels through a relay.'})
+  else join()
+  return {get waiting(){return waiting},close(){
+    closed=true
+    document.removeEventListener('visibilitychange',hidden)
+    controller?.stop()
+    root.replaceChildren()
+    root.hidden=true
+  }}
+}
+
+export function publish(container,link,onActive){
+  const root=document.createElement('section')
+  container.append(root)
+  return mount({root,role:'host',link,onActive})
+}
+export function watch(link,name){
+  return mount({root:document.getElementById('watch'),role:'guest',link,name})
+}
