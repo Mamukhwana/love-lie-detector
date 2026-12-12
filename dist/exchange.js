@@ -141,3 +141,34 @@ export async function deleteChallenge(hostLink) {
   await send({op:'delete',role,proof:await proof(secret,role)})
   return true
 }
+
+function checkSignal(signal,role) {
+  const message = 'Invalid video connection details.'
+  if (!signal || Object.getPrototypeOf(signal) !== Object.prototype) fail(message)
+  const {type,id,sdp} = signal
+  if (typeof id !== 'string' || !/^[a-zA-Z0-9_-]{8,128}$/.test(id)) fail(message)
+  if (type === 'stop' && Object.keys(signal).length === 2) return {type,id}
+  if (type !== (role === 'host' ? 'offer' : 'answer') || Object.keys(signal).length !== 3 ||
+      typeof sdp !== 'string' || !sdp.trim() || utf8.encode(sdp).length > 14*1024) fail(message)
+  // Preserve SDP line endings. No tracks, candidates or session IDs in cleartext.
+  return {type,id,sdp}
+}
+
+export async function writeSignal(link,signal) {
+  const {role,secret} = parseLink(link)
+  const payload = checkSignal(signal,role)
+  const shared = role === 'host' ? await guestOf(secret) : secret
+  const box = await seal(payload,shared,role+'-signal')
+  if (box.length > 24000) fail('Video connection details are too large.',413)
+  await send({op:'writeSignal',role,proof:await proof(secret,role),box})
+  return true
+}
+
+export async function readSignal(link) {
+  const {role,secret} = parseLink(link)
+  const {box} = await send({op:'readSignal',role,proof:await proof(secret,role)})
+  if (!box) return null
+  const shared = role === 'host' ? await guestOf(secret) : secret
+  const peer = role === 'host' ? 'guest' : 'host'
+  return checkSignal(await read(box,shared,peer+'-signal'),peer)
+}

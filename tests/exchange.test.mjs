@@ -2,7 +2,7 @@ import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {DatabaseSync} from 'node:sqlite'
 import {onRequest} from '../functions/api/challenge.js'
-import {createChallenge,openChallenge,saveReport,deleteChallenge,parseLink} from '../dist/exchange.js'
+import {createChallenge,openChallenge,saveReport,deleteChallenge,parseLink,readSignal,writeSignal} from '../dist/exchange.js'
 
 const origin = 'https://love-lie-detector.pages.dev'
 const api = origin + '/api/challenge'
@@ -169,4 +169,68 @@ test('creation limit applies to one hourly bucket and leaves no raw IP in D1',as
   assert.ok(!JSON.stringify(db.prepare('SELECT * FROM challenge_limits').all()).includes('192.0.2.32'))
   now+=3600000
   await createChallenge(setup)
+})
+
+const offer = {type:'offer',id:'fe103c30fa304aa8b366ea7da99d7205',sdp:'v=0\r\no=- private-offer IN IP4 192.0.2.88\r\n'}
+const answer = {...offer,type:'answer',sdp:'v=0\r\no=- private-answer IN IP4 192.0.2.89\r\n'}
+
+test('signaling reads only the encrypted latest peer state for the active pair',async t=>{
+  const {db,history,post}=fixture(t)
+  const {hostLink,guestLink}=await createChallenge(setup)
+  const other=await createChallenge(setup)
+  assert.equal(await writeSignal(hostLink,offer),true)
+  const write=history.at(-1).request
+  assert.equal((await post({...write,role:'guest'})).status,404)
+  assert.equal((await post({...write,box:'x'.repeat(24001)})).status,400)
+  assert.equal(await readSignal(hostLink),null)
+  assert.equal(await readSignal(other.guestLink),null)
+  assert.deepEqual(await readSignal(guestLink),offer)
+  await writeSignal(guestLink,answer)
+  assert.deepEqual(await readSignal(hostLink),answer)
+  const stop={id:offer.id,type:'stop'}
+  await writeSignal(guestLink,stop)
+  assert.deepEqual(await readSignal(hostLink),stop)
+  assert.deepEqual(await readSignal(guestLink),offer)
+  const stored=db.prepare('SELECT * FROM challenge_signals').all()
+  assert.equal(stored.length,2)
+  const text=JSON.stringify([history,stored])
+  for(const value of [offer.id,'private-offer','private-answer','192.0.2.88',parseLink(hostLink).secret,parseLink(guestLink).secret]) {
+    assert.ok(!text.includes(value))
+  }
+  db.exec("UPDATE challenge_signals SET box=(SELECT box FROM challenge_signals WHERE role='host') WHERE role='guest'")
+  await assert.rejects(readSignal(hostLink),{status:422})
+  await deleteChallenge(hostLink)
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM challenge_signals').get().n,0)
+  await assert.rejects(writeSignal(guestLink,answer),{status:404})
+  await assert.rejects(readSignal(hostLink),{status:404})
+})
+
+test('signaling enforces roles, size, per-write expiry, guest submission and invitation expiry',async t=>{
+  const {db}=fixture(t)
+  let now=Date.now()
+  t.mock.method(Date,'now',()=>now)
+  const {hostLink,guestLink}=await createChallenge(setup)
+  await assert.rejects(writeSignal(guestLink,offer),{status:400})
+  await assert.rejects(writeSignal(hostLink,answer),{status:400})
+  await assert.rejects(writeSignal(hostLink,{...offer,sdp:'a'.repeat(14337)}),{status:400})
+  await assert.rejects(writeSignal(hostLink,{...offer,id:''}),{status:400})
+  await assert.rejects(writeSignal(guestLink,{...answer,extra:'no'}),{status:400})
+  await writeSignal(hostLink,offer)
+  now+=60000
+  await writeSignal(guestLink,answer)
+  now+=60000
+  assert.equal(await readSignal(guestLink),null)
+  assert.deepEqual(await readSignal(hostLink),answer)
+  await saveReport(hostLink,result)
+  await writeSignal(hostLink,offer)
+  await saveReport(guestLink,result)
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM challenge_signals').get().n,0)
+  await assert.rejects(writeSignal(hostLink,offer),{status:404})
+  await assert.rejects(readSignal(guestLink),{status:404})
+  const another=await createChallenge(setup)
+  now=another.expires-1
+  await writeSignal(another.hostLink,offer)
+  now++
+  await assert.rejects(readSignal(another.guestLink),{status:404})
+  await assert.rejects(writeSignal(another.guestLink,answer),{status:404})
 })

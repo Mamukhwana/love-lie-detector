@@ -2,12 +2,13 @@
 // The invitation and report fragment secrets are never sent to this endpoint.
 const HOUR = 3600000
 const TTL = 7 * 24 * HOUR
+const SIGNAL_TTL = 120000
 const REQUEST_LIMIT = 32768
 const encoder = new TextEncoder()
 const keyPattern = /^[a-zA-Z0-9_-]{43}$/
 const boxPattern = /^[a-zA-Z0-9_-]{40,32000}$/
-const ready = new WeakSet()
-const lastSweep = new WeakMap()
+let schemaReady = false
+let nextSweep = 0
 
 function reply(status, data) {
   return Response.json(data, {status, headers: {
@@ -26,7 +27,8 @@ async function digest(value) {
 }
 
 async function setup(db, now) {
-  if (!ready.has(db)) {
+  // Cache by isolate. The runtime can supply a new D1 binding object per request.
+  if (!schemaReady) {
     await db.batch([
       db.prepare(`CREATE TABLE IF NOT EXISTS challenges (
         host TEXT UNIQUE NOT NULL, guest TEXT UNIQUE NOT NULL,
@@ -34,17 +36,22 @@ async function setup(db, now) {
         expires INTEGER NOT NULL)`),
       db.prepare('CREATE INDEX IF NOT EXISTS challenges_expiry ON challenges(expires)'),
       db.prepare('CREATE TABLE IF NOT EXISTS challenge_limits (bucket TEXT PRIMARY KEY, uses INTEGER, expires INTEGER)'),
-      db.prepare('CREATE INDEX IF NOT EXISTS limits_expiry ON challenge_limits(expires)')
+      db.prepare('CREATE INDEX IF NOT EXISTS limits_expiry ON challenge_limits(expires)'),
+      db.prepare(`CREATE TABLE IF NOT EXISTS challenge_signals (
+        host TEXT NOT NULL REFERENCES challenges(host) ON DELETE CASCADE,
+        role TEXT NOT NULL, box TEXT NOT NULL, expires INTEGER NOT NULL,
+        PRIMARY KEY (host,role))`),
+      db.prepare('CREATE INDEX IF NOT EXISTS signals_expiry ON challenge_signals(expires)')
     ])
-    ready.add(db)
+    schemaReady = true
   }
 
   // Expiry is enforced in every query even when there is no traffic to run cleanup.
-  if (now - (lastSweep.get(db) || 0) >= 600000) {
-    await db.batch(['challenges','challenge_limits'].map(table =>
+  if (now >= nextSweep) {
+    await db.batch(['challenges','challenge_limits','challenge_signals'].map(table =>
       db.prepare(`DELETE FROM ${table} WHERE rowid IN
         (SELECT rowid FROM ${table} WHERE expires <= ? ORDER BY expires LIMIT 128)`).bind(now)))
-    lastSweep.set(db, now)
+    nextSweep = now + SIGNAL_TTL
   }
 }
 
@@ -68,6 +75,7 @@ function valid(data) {
   const fields = shapes[data.op]
   if (!fields || fields.length !== Object.keys(data).length || !fields.every(k => typeof data[k] === 'string')) return false
   if (fields.includes('box') && !boxPattern.test(data.box)) return false
+  if (data.op === 'writeSignal' && data.box.length > 24000) return false
   if (data.op === 'create') return data.box.length <= 8192 && data.host !== data.guest &&
     keyPattern.test(data.host) && keyPattern.test(data.guest)
   return (data.role === 'host' || data.role === 'guest') && keyPattern.test(data.proof)
@@ -76,7 +84,28 @@ const shapes = {
   create:['op','host','guest','box'],
   open:['op','role','proof'],
   save:['op','role','proof','box'],
+  writeSignal:['op','role','proof','box'],
+  readSignal:['op','role','proof'],
   delete:['op','role','proof']
+}
+
+async function signal(db, data, auth, role, now) {
+  // Look up the pair through the caller's own proof. A guest cannot choose
+  // a host's row or overwrite the offer, even if it knows the session ID.
+  if (data.op === 'writeSignal') {
+    const written = await db.prepare(`INSERT INTO challenge_signals (host,role,box,expires)
+      SELECT host,?,?,MIN(expires,?) FROM challenges
+      WHERE ${role}=? AND expires>? AND guest_result IS NULL
+      ON CONFLICT(host,role) DO UPDATE SET box=excluded.box,expires=excluded.expires`)
+      .bind(role,data.box,now+SIGNAL_TTL,auth,now).run()
+    return written.meta.changes ? reply(200,{ok:true}) : missing()
+  }
+  const peer = role === 'host' ? 'guest' : 'host'
+  const row = await db.prepare(`SELECT s.box FROM challenges c
+    LEFT JOIN challenge_signals s ON s.host=c.host AND s.role=? AND s.expires>?
+    WHERE c.${role}=? AND c.expires>? AND c.guest_result IS NULL`)
+    .bind(peer,now,auth,now).first()
+  return row ? reply(200,{box:row.box}) : missing()
 }
 
 async function handle(db, request, data) {
@@ -86,6 +115,7 @@ async function handle(db, request, data) {
   const auth = await digest(data.proof)
   const host = data.role === 'host'
   const role = host ? 'host' : 'guest'
+  if (data.op === 'readSignal' || data.op === 'writeSignal') return signal(db,data,auth,role,now)
   if (data.op === 'delete') {
     if (!host) return missing()
     const deletion = await db.prepare('DELETE FROM challenges WHERE host=? AND expires>?').bind(auth,now).run()
@@ -94,8 +124,13 @@ async function handle(db, request, data) {
   if (data.op === 'save') {
     const result = host ? 'host_result' : 'guest_result'
     // A single conditional write prevents two devices from replacing a submission.
-    const write = await db.prepare(`UPDATE challenges SET ${result}=?
-      WHERE ${role}=? AND expires>? AND ${result} IS NULL`).bind(data.box,auth,now).run()
+    const update = db.prepare(`UPDATE challenges SET ${result}=?
+      WHERE ${role}=? AND expires>? AND ${result} IS NULL`).bind(data.box,auth,now)
+    // D1 batches commit atomically. Closing an invitation also cascades on delete.
+    const write = host ? await update.run() : (await db.batch([
+      update, db.prepare(`DELETE FROM challenge_signals WHERE host=(
+        SELECT host FROM challenges WHERE guest=? AND guest_result IS NOT NULL)`).bind(auth)
+    ]))[0]
     if (write.meta.changes) return reply(200, {ok:true})
     const exists = await db.prepare(`SELECT 1 FROM challenges WHERE ${role}=? AND expires>?`).bind(auth,now).first()
     return exists ? reply(409, {error:'This report has already been submitted.'}) : missing()
@@ -134,5 +169,13 @@ export async function onRequest({request, env}) {
   } catch { return invalid() }
   if (!env?.DB) return unavailable()
   try { return await handle(env.DB,request,data) }
-  catch { return unavailable() }
+  catch (error) {
+    // A replaced or reset database can reuse a warm isolate.
+    if (schemaReady && /no such table: challenge(s|_limits|_signals)\b/i.test(error.message)) {
+      schemaReady = false
+      nextSweep = 0
+      try { return await handle(env.DB,request,data) } catch {}
+    }
+    return unavailable()
+  }
 }
