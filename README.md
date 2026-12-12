@@ -30,3 +30,7 @@ Run `node --test tests/*.test.mjs` with Node 22.12+ for unit tests. For a manual
 - MediaPipe Tasks Vision 0.10.21 runs the Face Landmarker v1 model. On browsers without WebGL, `cpu.js` runs the same detector, landmark and blendshape networks via LiteRT.js 2.6.0. It fixes the variable batch dimension to one in a temporary copy of the mesh model. Only the needed runtime loads when the camera starts.
 - Camera frames, audio, custom prompts and summaries are not uploaded by this application. There is no recording, analytics, local storage or face recognition. The host still receives ordinary requests for static files. Camera and microphone access stop on page hide, stop or round completion.
 - The generated preview portrait has a saved point map in `portrait.js`. Runtime licences and sources are in [vendor notices](dist/vendor/NOTICE.txt) and the [DM Sans licence](dist/assets/OFL.txt). The optional `sh scripts/fetch-model.sh` restores the pinned inference dependencies with SHA-256 verification.
+
+## Cloudflare staging
+
+The Workers configuration serves the static assets under `dist/` only. No build step, API key in the app or paid custom domain is needed. A manual deployment from an authorised Cloudflare environment uses `npx wrangler deploy` at the repository root. The staging headers request that search engines skip indexing. Anyone who has the URL can still access the page.
