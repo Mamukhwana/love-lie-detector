@@ -57,7 +57,8 @@ async function read(box,secret,kind) {
 
 async function send(body) {
   const controller = new AbortController()
-  const timeout = setTimeout(()=>controller.abort(), 18000)
+  const polling = body.op === 'readSignal' || body.op === 'writeSignal'
+  const timeout = setTimeout(()=>controller.abort(), polling ? 6000 : 18000)
   let response, result
   try {
     response = await fetch('/api/challenge', {

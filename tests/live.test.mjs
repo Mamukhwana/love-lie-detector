@@ -196,7 +196,7 @@ test('a dropped connection gets a new offer without reopening the camera', async
 
 test('a closed challenge stops video immediately and clears pending timers', async t => {
   const {start, signals, written, wait, cameraTrack} = setup(t)
-  signals.readSignal = async () => { throw Object.assign(Error('Closed'), {status:404}) }
+  signals.writeSignal = signals.readSignal = async () => { throw Object.assign(Error('Closed'), {status:404}) }
   const host = start('host')
   await flush()
   assert.equal(host.last().state, 'ended')
@@ -245,5 +245,77 @@ test('when direct video stalls, both sides join the same relay without a second 
   assert.equal(peers.length,2)
   for(const peer of peers)peer.change('connected')
   assert.ok(clients.every(c=>c.stop.mock.callCount()===1))
+  assert.equal(requests.length,1)
+})
+
+test('the first offer is available even when the first guest poll is slow',async t=>{
+  const {start,signals,mailbox,wait,cameraTrack}=setup(t)
+  const poll=Promise.withResolvers()
+  signals.readSignal=()=>poll.promise
+  const host=start('host')
+  await flush()
+  assert.equal(mailbox.host.type,'offer')
+  await wait(91000)
+  assert.equal(host.last().state,'ended')
+  assert.match(host.last().detail,/Go live/)
+  assert.equal(cameraTrack.stop.mock.callCount(),1)
+  poll.resolve(null)
+  await flush()
+  assert.equal(mailbox.host.type,'stop')
+})
+
+test('a missing offer or a stale stop cannot leave the guest waiting forever',async t=>{
+  const {start,mailbox,wait,written}=setup(t)
+  const guest=start('guest')
+  await flush()
+  mailbox.host={type:'stop',id:'previous'}
+  await wait(8500)
+  assert.equal(guest.last().state,'waiting')
+  assert.match(guest.last().detail,/Start your test now/)
+  await wait(83000)
+  assert.equal(guest.last().state,'ended')
+  assert.match(guest.last().detail,/Join live/)
+  assert.equal(written.length,0)
+  mailbox.host={type:'offer',id:'new',sdp:sdp('sendonly')}
+  await wait(30000)
+  assert.equal(written.length,0)
+  start('guest')
+  await flush()
+  assert.equal(mailbox.guest.id,'new')
+})
+
+test('a delayed stop from an older tab is repaired within seconds on the same camera',async t=>{
+  const {start,mailbox,wait,requests,peers}=setup(t)
+  const host=start('host')
+  await flush()
+  const first=mailbox.host.id
+  mailbox.host={type:'stop',id:'earlier'}
+  const guest=start('guest')
+  await flush()
+  await wait(7000)
+  assert.equal(mailbox.host.id,first)
+  await wait(1500)
+  await wait(1500)
+  assert.equal(mailbox.guest.id,first)
+  assert.equal(peers[0].remoteDescription.type,'answer')
+  for(const pc of peers)pc.change('connected')
+  await wait(94000)
+  assert.equal(host.last().state,'connected')
+  assert.equal(guest.last().state,'connected')
+  assert.equal(requests.length,1)
+})
+
+test('a guest returning with a new peer receives a fresh host offer',async t=>{
+  const {start,mailbox,wait,requests,peers}=setup(t)
+  start('host')
+  await flush()
+  const id=mailbox.host.id
+  mailbox.guest={type:'answer',id,sdp:sdp('recvonly')}
+  await wait(1300)
+  peers[0].change('connected')
+  mailbox.guest={...mailbox.guest,sdp:sdp('recvonly')+'a=ice-ufrag:returned\r\n'}
+  await wait(5500)
+  assert.notEqual(mailbox.host.id,id)
+  assert.equal(peers[0].closed,true)
   assert.equal(requests.length,1)
 })

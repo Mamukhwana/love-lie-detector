@@ -28,7 +28,7 @@ function mount({root,role,link,name,onActive}){
   info.append(label,status)
   root.replaceChildren(frame,info,toggle)
 
-  let counted=false,controller=null,active=false,closed=false,waiting=false
+  let counted=false,controller=null,active=false,closed=false,waiting=false,onStage=false
   function set({state,detail}){
     if(closed)return
     if(host&&state==='connected'&&!counted){track('live',{mode:'host'});counted=true}
@@ -40,7 +40,11 @@ function mount({root,role,link,name,onActive}){
     tag.textContent=(state==='connected'?'● Live · ':'')+(host?'You':name)
     frame.hidden=host?!active:state!=='connected'
     toggle.textContent=active?(host?'Stop live':'Leave live'):startText
-    onActive?.(active)
+    if(onStage){
+      label.textContent=state==='connected'?'Sharing video':'Live camera on'
+      root.hidden=!active
+    }
+    onActive?.(active,state)
   }
   function join(){
     if(closed||active)return
@@ -49,18 +53,36 @@ function mount({root,role,link,name,onActive}){
   }
   toggle.onclick=()=>active?controller.stop():join()
   function hidden(){
-    if(document.hidden&&active)controller.stop()
+    if(document.hidden&&active&&host){
+      controller.stop()
+      status.textContent='Sharing stopped when you switched apps. Tap Go live again.'
+    }
   }
   document.addEventListener('visibilitychange',hidden)
   if(host)set({state:'idle',detail:'Share muted video with the invitation holder. Only invite someone you trust. A direct connection can reveal your network address. If needed, encrypted video travels through a relay.'})
   else join()
-  return {get waiting(){return waiting},close(){
-    closed=true
-    document.removeEventListener('visibilitychange',hidden)
-    controller?.stop()
-    root.replaceChildren()
-    root.hidden=true
-  }}
+  return {
+    get waiting(){return waiting},
+    get stream(){
+      const stream=video.srcObject
+      return host&&active&&stream?.getVideoTracks()[0]?.readyState==='live'?stream:null
+    },
+    moveToStage(){
+      if(!host||!active)return
+      onStage=true
+      label.textContent=root.dataset.state==='connected'?'Sharing video':'Live camera on'
+      document.getElementById('stage').append(root)
+      video.play().catch(()=>{if(!closed&&video.paused)controller.stop()})
+    },
+    close(){
+      closed=true
+      document.removeEventListener('visibilitychange',hidden)
+      controller?.stop()
+      root.replaceChildren()
+      root.hidden=true
+      if(host)root.remove()
+    }
+  }
 }
 
 export function publish(container,link,onActive){

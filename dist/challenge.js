@@ -56,7 +56,7 @@ function errorText(e){
   return e.status?e.message:'This action could not finish. Open the link in your browser and try again.'
 }
 
-export function createPair({openDialog,resetGame,currentQuestion,questions}){
+export function createPair({openDialog,resetGame,currentQuestion,questions,startSharedCamera}){
   let turn=null,localResult=null,timer,revision=0,busy=false
   let publisher,viewer
   function endBroadcast(){publisher?.close();publisher=null}
@@ -93,7 +93,7 @@ export function createPair({openDialog,resetGame,currentQuestion,questions}){
     }
   }
   modal.addEventListener('cancel',e=>{if(busy)e.preventDefault()})
-  modal.addEventListener('close',()=>{if(!modal.open){clearRefresh();endBroadcast()}})
+  modal.addEventListener('close',()=>{if(!modal.open){clearRefresh();if(!turn?.sharing)endBroadcast()}})
   function newPair(){
     screen('Two players')
     note('Ask the same questions on two phones or take turns on this device. Each question runs for 10 seconds. The next one appears automatically after a short countdown.')
@@ -209,15 +209,20 @@ export function createPair({openDialog,resetGame,currentQuestion,questions}){
     screen(hasReport?'Challenge report':'Your invitation',hasReport)
     const check=button('Refresh',()=>load(link))
     const line=el('div',null,'wait-line')
-    line.append(el('span',data.guestDone?data.guest+' shared a report':'Waiting for '+data.guest),check)
+    const reportStatus=el('span',data.guestDone?data.guest+' shared a report':'No report from '+data.guest+' yet')
+    line.append(reportStatus,check)
     content.append(line)
     const take=primary('Take my test',()=>start(data,'host',link))
     if(!data.guestDone){
       linkControls(data.guestLink,true)
-      publisher=publish(content,link,active=>{
+      const guidance=note('Send the invitation first, then tap Go live. Keep this page open while sharing.')
+      publisher=publish(content,link,(active,state)=>{
         check.disabled=active
-        take.disabled=active
-        take.title=active?'Stop live video to take your own test':''
+        take.disabled=state==='starting'
+        reportStatus.textContent=state==='connected'?'Live with '+data.guest:'No report from '+data.guest+' yet'
+        guidance.textContent=active
+          ? 'You can both start independently. Your camera stays live during your test. Tap Stop live for a private turn.'
+          : 'Send the invitation first, then tap Go live. Keep this page open while sharing.'
       })
     }
     if(!data.hostReport)row(take)
@@ -278,7 +283,7 @@ export function createPair({openDialog,resetGame,currentQuestion,questions}){
         list(data.questions)
         note('Only play if you want to. You’ll review your answers and expression readings before deciding whether to share them with the host. Camera and sound stay on your device.','notice')
         note('Just for fun. Expressions can’t show if someone is lying. This link expires '+expiry(data.expires)+'.')
-        note('Join live to see '+data.host+' while you answer. Only the host shares video. Join with someone you trust, as a direct connection can reveal your network address. Encrypted video can also travel through a relay.')
+        note('Join live to see '+data.host+' while you answer. You can start your test while video connects. Only the host shares video. Join with someone you trust, as a direct connection can reveal your network address. Encrypted video can also travel through a relay.')
         row(secondary('Take the test',()=>start(data,'guest',link)),primary('Join live',()=>start(data,'guest',link,true)))
         row(button('Decline',()=>{changeLink();modal.close()}))
       }
@@ -290,9 +295,13 @@ export function createPair({openDialog,resetGame,currentQuestion,questions}){
   }
 
   function start(data,role,link,live=false){
-    endBroadcast();endViewing()
-    turn={data,role,link,rounds:[],step:'camera'}
+    endViewing();clearRefresh()
+    const sharing=!!(role==='host'&&link&&publisher?.stream)
+    if(sharing)publisher.moveToStage()
+    else endBroadcast()
+    turn={data,role,link,rounds:[],step:'camera',sharing}
     enterCamera()
+    if(sharing)startSharedCamera()
     if(live)viewer=watch(link,data.host)
   }
   function enterCamera(){
@@ -379,6 +388,8 @@ export function createPair({openDialog,resetGame,currentQuestion,questions}){
     open,onLink,
     get busy(){return busy},
     get waitingForHost(){return !!viewer?.waiting},
+    get hostStream(){return turn?.sharing?publisher?.stream:null},
+    stopSharing(){if(turn?.sharing)endBroadcast()},
     get active(){return !!turn},
     get inCamera(){return turn?.step==='camera'},
     get mode(){return turn?(turn.link?turn.role:'together'):'solo'},

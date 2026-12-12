@@ -46,6 +46,27 @@ export function startLive({link, role, video, onState}, signals = {readSignal, w
   let local = null, sentAt = 0, id = '', connected = false, lostAt = null
   let connectingAt = null, retries = 0, failedReads = 0, reconnectAt = null
   let pendingWrite, relay=null, relayReady=false, attempted=false
+  let reminder, deadline, appliedAnswer
+
+  function clearWait(){
+    clearTimeout(reminder)
+    clearTimeout(deadline)
+  }
+  function watchForJoin(){
+    clearWait()
+    reminder=setTimeout(()=>{
+      if(stopped||connected||relayReady||connectingAt!==null)return
+      state('waiting',host
+        ? 'Camera on. Ask your guest to tap Join live on the invitation you sent.'
+        : 'No host video yet. Start your test now or ask the host to tap Go live again.')
+    },8000)
+    // Independent of ICE, permission sheets and slow signalling requests.
+    deadline=setTimeout(()=>{
+      if(!stopped&&!connected&&!relayReady)finish('ended',host
+        ? 'No guest connected. Tap Go live to try again.'
+        : 'No video connection. Tap Join live to retry or keep playing.')
+    },90000)
+  }
 
   function endRelay(){
     relay?.stop()
@@ -60,6 +81,7 @@ export function startLive({link, role, video, onState}, signals = {readSignal, w
       onFrame(){
         if(stopped||session!==id||connected)return
         relayReady=true
+        clearWait()
         state('connected',host?'Sharing live video via relay. Audio is off.':'Live video via relay.')
       },
       onError(){
@@ -99,6 +121,7 @@ export function startLive({link, role, video, onState}, signals = {readSignal, w
     if (stopped) return
     stopped = true
     clearTimeout(timer)
+    clearWait()
     globalThis.removeEventListener?.('pagehide', stop)
     closePeer()
     release(camera)
@@ -132,6 +155,7 @@ export function startLive({link, role, video, onState}, signals = {readSignal, w
       const status = pc.connectionState || pc.iceConnectionState
       if (status === 'connected' || status === 'completed') {
         connected = true
+        clearWait()
         endRelay();attempted=false
         connectingAt = lostAt = reconnectAt = null
         retries = 0
@@ -139,6 +163,7 @@ export function startLive({link, role, video, onState}, signals = {readSignal, w
       } else if (['failed', 'disconnected', 'closed'].includes(status)) {
         connected = false
         if(relayReady)return
+        if(lostAt===null)watchForJoin()
         lostAt ??= Date.now()
         state('waiting', 'Reconnecting live video…')
       }
@@ -157,6 +182,7 @@ export function startLive({link, role, video, onState}, signals = {readSignal, w
 
   async function describe(type, signal) {
     const pc = openPeer()
+    appliedAnswer = null
     id = signal?.id || sessionId()
     if (signal) {
       // Accept a single, strictly one-way video offer.
@@ -173,7 +199,7 @@ export function startLive({link, role, video, onState}, signals = {readSignal, w
     local = {type, id, sdp:pc.localDescription.sdp}
     sentAt = null
     if (!host && !connected) connectingAt = Date.now()
-    if (!connected) state('waiting', host ? 'Waiting for your guest to join…' : 'Connecting to the host…')
+    if (!connected) state('waiting', host ? 'Camera on. Your guest can tap Join live now.' : 'Connecting to the host…')
   }
 
   function validVideo(signal, direction) {
@@ -187,12 +213,21 @@ export function startLive({link, role, video, onState}, signals = {readSignal, w
       finish('ended', host ? 'Your guest left live video.' : 'The host stopped sharing.', false)
       return
     }
-    if (host && remote?.type === 'answer' && remote.id === id && !peer.remoteDescription) {
+    if (host && remote?.type === 'answer' && remote.id === id && remote.sdp !== appliedAnswer) {
       if (!validVideo(remote, 'recvonly')) throw Error('Invalid guest description')
+      if (appliedAnswer) {
+        // A reloaded guest answered the previous offer with a new peer.
+        // Roll the session forward instead of waiting on the abandoned peer.
+        watchForJoin()
+        await describe('offer')
+        return
+      }
       connectingAt = Date.now()
       state('waiting', 'Connecting to your guest…')
       await peer.setRemoteDescription({type:'answer', sdp:remote.sdp})
+      appliedAnswer = remote.sdp
     } else if (!host && remote?.type === 'offer' && remote.id !== id) {
+      if(connected||relayReady)watchForJoin()
       await describe('answer', remote)
     }
     if (stopped || connected || relayReady) return
@@ -218,17 +253,26 @@ export function startLive({link, role, video, onState}, signals = {readSignal, w
     }
   }
 
+  async function publishLocal(){
+    // Republish quickly during setup to repair a late stop from a previous
+    // attempt. Connected peers only need to renew before the 120 s expiry.
+    if(!local||stopped)return
+    if(sentAt!==null && Date.now()-sentAt < (connected||relayReady?55000:6000))return
+    pendingWrite = signals.writeSignal(link, local)
+    try { await pendingWrite } finally { pendingWrite = null }
+    sentAt = Date.now()
+  }
+
   async function tick() {
     try {
+      // The write checks that the invitation is still open. Never hold the
+      // first offer behind an unrelated poll of an empty guest mailbox.
+      if(host&&sentAt===null)await publishLocal()
+      if(stopped)return
       await receive(await signals.readSignal(link))
-      if (stopped) return
-      // The encrypted channel expires after two minutes. Keep the current
-      // description available for a late joiner or a reconnecting device.
-      if (local && (sentAt === null || Date.now() - sentAt >= 55000)) {
-        pendingWrite = signals.writeSignal(link, local)
-        try { await pendingWrite } finally { pendingWrite = null }
-        sentAt = Date.now()
-      }
+      if(stopped)return
+      await publishLocal()
+      if(stopped)return
       failedReads = 0
     } catch (error) {
       if (stopped) return
@@ -257,9 +301,11 @@ export function startLive({link, role, video, onState}, signals = {readSignal, w
       if (!track || track.readyState === 'ended') return finish('error', 'No live camera found.')
       track.onended = () => finish('error', 'Camera disconnected. Start live video again.')
       display(camera)
+      watchForJoin()
       await describe('offer')
     } else {
-      state('waiting', 'Waiting for the host to go live…')
+      watchForJoin()
+      state('waiting', 'Looking for host video. You can start your test now.')
     }
     if (!stopped) await tick()
   }

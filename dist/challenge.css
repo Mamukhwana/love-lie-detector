@@ -126,3 +126,11 @@ body:has(.expanded) #watch[data-state=connected] .live-frame span{max-width:calc
   body:has(.expanded) #watch[data-state=connected] .live-frame{aspect-ratio: .87}
   .expanded.between #questionCopy{animation:reveal .36s ease-out both;border-color:#ff88a6}
 }
+
+/* Keep the host's sharing state and Stop live visible in full-screen play. */
+.stage .presence.host{position:absolute;z-index:4;left:14px;top:max(70px,calc(54px + env(safe-area-inset-top)));grid-template-columns:38px auto auto;gap:8px;padding:5px 7px;background:#130d18e6;border-radius:25px}
+.stage .presence.host .live-frame{grid-column:auto;aspect-ratio:1;border-radius:50%}
+.stage .presence.host .live-frame span,.stage .presence.host .live-detail{display:none}
+.stage .presence.host strong{color:#ffb4d0;font-size:.78rem}
+.stage .presence.host[data-state=connected] strong{color:#90f0df}
+.stage .presence.host .live-toggle{min-height:34px;padding:5px 11px;font-size:.8rem}

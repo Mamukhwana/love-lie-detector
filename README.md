@@ -21,9 +21,9 @@ Anyone with the invitation can take the guest turn. Anyone with the report link 
 
 ### Optional live video
 
-Agree before going live. On the host’s invitation dashboard, select **Go live** and allow camera access. On the guest’s welcome screen, choose **Join live** to see the host or **Take the test** to play independently. Anyone with the invitation could join while the host is sharing.
+Agree before going live. Send the invitation first, then select **Go live** on the host dashboard and allow camera access. Keep this tab visible. If you switch apps, sharing stops and you can tap **Go live** again. On the guest’s welcome screen, choose **Join live** to see the host or **Take the test** to play independently. Anyone with the invitation could join while the host is sharing.
 
-WebRTC sends only the host’s video to the guest, with audio off. The guest sends no video or audio. Face tracking always uses the test taker’s own camera on their device. The live feed never contributes to scoring.
+WebRTC sends only the host’s video to the guest, with audio off. The guest sends no video or audio. Face tracking always uses the test taker’s own camera on their device. The guest’s test can start while video connects. A late connection joins the current question without resetting the clock. The host can select **Take my test** while live. This reuses the same camera, and the guest continues to see the host until sharing stops or the host finishes. **Stop live** ends sharing without interrupting either test. Incoming video is never used for scoring.
 
 The browsers use Cloudflare STUN to find a direct connection, which can reveal network addresses to the other player. If that path stalls, the app can relay low-resolution, encrypted video frames over a WebSocket. The relay accepts only the host’s frames and never saves them. Each side gets a single-use ticket valid for up to 90 seconds, separate from the invitation and report links. The relay can run up to 30 minutes. Either player can stop live video. Switch networks or play independently if both paths are blocked.
 
