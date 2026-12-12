@@ -1,3 +1,4 @@
+import {tracker} from './loader.js'
 import {icon} from './icons.js'
 import {face,sparks,timeline} from './visuals.js'
 import {preview} from './portrait.js'
@@ -21,7 +22,7 @@ const questions=[
   'Do you have a secret nickname for me?'
 ]
 let q=0,custom='',recent=[],showPoints=true,mode='preview',reading=null
-let stream=null,mirror=true,version=0,raf,modelPromise,toastHandle,previousFrame=-1
+let stream=null,mirror=true,version=0,raf,toastHandle,previousFrame=-1
 let elapsed=0,previousTick=null,lostAt=null,samples=[],trace=[],pitchPending=false
 const meter=new VoiceMeter(()=>{syncMic();notify('Microphone disconnected. Face tracking is still on.')})
 const currentQuestion=()=>custom||questions[q]
@@ -61,14 +62,19 @@ function action(id,label,key,primary=false){
 function controls(){
   const items=[]
   if(mode==='preview'){
-    items.push(action('start','Start camera','video',true),action('demo','Try demo','play'))
+    const failed=['error','idle'].includes(tracker.state)
+    const button=failed?action('retry','Retry tracker','scan',true)
+      :action('start',tracker.state==='ready'?'Start camera':'Loading tracker…','video',true)
+    button.disabled=tracker.state==='loading'
+    items.push(button,action('demo','Try demo','play'))
   }else if(mode==='starting'){
     items.push(action('cancel','Cancel','close'))
   }else if(mode==='ready'){
     items.push(action('begin','Start test','pulse',true),action('stop','Stop camera','stop'))
-    items[0].disabled=!reading
+    items[0].disabled=!reading||tracker.state!=='ready'
   }else items.push(action('cancel',mode==='demo'?'End demo':'Cancel test','close'))
   $('controls').replaceChildren(...items)
+  $('engine').hidden=mode!=='preview'
   $('meter').hidden=!running()
   $('edit').disabled=$('shuffle').disabled=running()||mode==='starting'
   $('history').disabled=$('help').disabled=running()
@@ -92,7 +98,7 @@ function syncMic(){
   $('mic').setAttribute('aria-label',$('mic').title)
   $('pitch').hidden=!on
   if(!on)$('pitch').textContent=''
-  if($('begin'))$('begin').disabled=!reading||pitchPending
+  if($('begin'))$('begin').disabled=!reading||pitchPending||tracker.state!=='ready'
 }
 function stopMic(){pitchPending=false;meter.stop();syncMic()}
 $('mic').onclick=async()=>{
@@ -109,7 +115,7 @@ function consume(result,now){
   if(meter.active)$('pitch').textContent=(audio.hz?audio.hz+' Hz':'— Hz')+' · '+Math.round(audio.db)+' dBFS'
   reading=result
   paint()
-  if($('begin'))$('begin').disabled=!reading||pitchPending
+  if($('begin'))$('begin').disabled=!reading||pitchPending||tracker.state!=='ready'
   if(!reading){
     if(trace.length){trace=[];sparks(trace)}
     state('Finding face','wait')
@@ -155,41 +161,48 @@ function reset(){
   samples=[];trace=demoData.slice(-64)
   state('Demo mode');hint();controls();paint();graphs()
 }
-async function createCpu(){
-  return (await import('./cpu.js')).cpuTracker()
+function prepareTracker(){
+  hint()
+  tracker.retry().catch(()=>{})
 }
-function detector(){
-  if(!modelPromise)modelPromise=(async()=>{
-    const probe=document.createElement('canvas')
-    const gl=probe.getContext('webgl2')||probe.getContext('webgl')
-    if(!gl)return createCpu()
-    gl.getExtension('WEBGL_lose_context')?.loseContext()
-    const {FaceLandmarker,FilesetResolver}=await import('./vendor/vision_bundle.mjs')
-    const files=await FilesetResolver.forVisionTasks(new URL('vendor/wasm',import.meta.url).href)
-    const primary=await FaceLandmarker.createFromOptions(files,{
-      baseOptions:{modelAssetPath:new URL('vendor/face_landmarker.task',import.meta.url).href,delegate:'CPU'},
-      runningMode:'VIDEO',numFaces:1,outputFaceBlendshapes:true,
-      minFaceDetectionConfidence:.55,minFacePresenceConfidence:.55,minTrackingConfidence:.5
-    })
-    return {usesGL:true,detectForVideo:(...args)=>primary.detectForVideo(...args),close:()=>primary.close()}
-  })().catch(async e=>{
-    if(!/webgl|opengl|texture|gpu context/i.test(e.message))throw e
-    return createCpu()
-  }).catch(e=>{modelPromise=null;throw e})
-  return modelPromise
+let engineInfo
+function updateEngine(info){
+  engineInfo=info
+  const label=info.state==='ready'?info.engine+' · Ready':info.detail
+  $('engine').textContent=label
+  $('engine').dataset.state=info.state
+  $('engine').title='How face tracking loads'
+  if($('loadedEngine'))$('loadedEngine').textContent=label
+  if(mode==='preview')controls()
 }
-function cameraError(e){
+$('engine').onclick=()=>{
+  openDialog('Face tracker',`
+    <p class="notice" id="loadedEngine"></p>
+    <p><strong>MediaPipe Tasks Vision 0.10.21</strong> loads a WebAssembly runtime and the Face Landmarker v1 model from this site. If WebGL is unavailable or the tracker fails, <strong>LiteRT.js 2.6.0</strong> runs the model on the CPU.</p>
+    <p>We test the tracker on the sample portrait and then a blank frame. Your camera stays off until you start it. A live face must be visible to begin a test.</p>
+    <p>Web Audio runs only if you turn on the mic. No video or sound is uploaded.</p>
+    <div class="actions"><button id="reload" class="pill glass">Reload page</button><button class="pill primary" id="back">Back</button></div>`)
+  updateEngine(engineInfo)
+  $('reload').onclick=()=>location.reload()
+  $('back').onclick=()=>modal.close()
+}
+function cameraError(e,step){
+  if(step==='play')return 'Camera opened, but video did not play. Close other camera apps and tap Start camera again.'
+  if(step==='display')return 'Camera opened, but the preview failed. Reload this page to restart the display.'
   if(['NotAllowedError','SecurityError'].includes(e.name))return 'Camera access is off. Allow the camera in your browser’s site settings, then try again.'
   if(['NotFoundError','OverconstrainedError'].includes(e.name))return 'No camera found. Connect a camera or try the demo.'
   if(e.name==='NotReadableError')return 'Camera busy. Close other apps using it and try again.'
-  return 'Could not start tracking. Check your connection and try a current version of Safari or Chrome.'
+  if(e.name==='AbortError')return 'Camera start was interrupted. Tap Start camera to retry.'
+  return 'Camera did not open ('+(e.name||'unknown error')+'). Try opening this link directly in your browser.'
 }
 async function startCamera(userFacing=true){
+  if(tracker.state!=='ready'){prepareTracker();return}
   if(!window.isSecureContext||!navigator.mediaDevices?.getUserMedia){
     hint('Open this page directly in Safari or Chrome over HTTPS to use the camera.');return
   }
   closeCamera()
   const session=version
+  let step='request'
   mode='starting';hint('Allow camera access in your browser');state('Starting camera','wait')
   controls()
   try{
@@ -205,37 +218,49 @@ async function startCamera(userFacing=true){
     mirror=(track.getSettings?.().facingMode||(userFacing?'user':'environment'))==='user'
     video.classList.toggle('mirrored',mirror)
     video.srcObject=stream;video.hidden=false;portrait.hidden=true
-    reading=null;paint();hint('Loading the face tracker…')
+    reading=null;step='play';hint('Starting video…')
+    video.muted=true;video.playsInline=true
     await video.play()
     if(session!==version)return
-    let model=await detector()
+    step='display'
+    let model=await tracker.prepare()
     if(session!==version)return
     ready()
     previousFrame=-1
-    let last=0
+    let last=0,frameAt=performance.now()
     async function tick(now){
       if(version!==session)return
-      if(now-last>=48&&video.readyState>=2&&video.currentTime!==previousFrame){
-        last=now;previousFrame=video.currentTime
+      if(now-frameAt>12000){
+        reset();hint('The camera stopped sending frames. Close other camera apps, then start again.');return
+      }
+      if(now-last>=48&&video.readyState>=2&&video.videoWidth&&video.videoHeight&&video.currentTime!==previousFrame){
+        last=now;frameAt=now;previousFrame=video.currentTime
+        let result
         try{
-          const result=await model.detectForVideo(video,performance.now())
-          if(session!==version)return
-          consume(measure(result,video.videoWidth,video.videoHeight,mirror),now)
+          result=await model.detectForVideo(video,performance.now())
         }catch(e){
           if(session!==version)return
-          try{model.close()}catch{}
-          modelPromise=null
+          reading=null;previousTick=null
+          if($('begin'))$('begin').disabled=true
           if(model.usesGL){
             state('Restarting tracker','wait');hint('Switching to on-device CPU tracking…')
-            previousTick=null
             try{
-              modelPromise=createCpu().catch(err=>{modelPromise=null;throw err})
-              model=await modelPromise
+              model=await tracker.fallback()
+              frameAt=performance.now()
               if(session===version)raf=requestAnimationFrame(tick)
               return
-            }catch{if(session!==version)return}
+            }catch{
+              if(session===version)reset()
+              return
+            }
           }
-          reset();hint(cameraError(e));return
+          model.close();reset();hint('The CPU tracker lost the video frame. Tap Retry tracker.');return
+        }
+        if(session!==version)return
+        try{consume(measure(result,video.videoWidth,video.videoHeight,mirror),now)}
+        catch(error){
+          console.warn('Could not display camera readings',error.name)
+          reset();hint('Could not display the readings. Reload this page and restart the camera.');return
         }
       }
       if(version===session)raf=requestAnimationFrame(tick)
@@ -243,11 +268,11 @@ async function startCamera(userFacing=true){
     raf=requestAnimationFrame(tick)
   }catch(e){
     if(version!==session)return
-    reset();hint(cameraError(e))
+    reset();hint(cameraError(e,step))
   }
 }
 function startRound(){
-  if(!reading||mode!=='ready'||pitchPending)return
+  if(tracker.state!=='ready'||!reading||mode!=='ready'||pitchPending)return
   mode='round';samples=[];elapsed=0;previousTick=lostAt=null;controls();graphs()
   hint('Relax your face');state('Testing · 10s','live')
 }
@@ -292,6 +317,7 @@ function finish(isDemo){
 }
 $('controls').onclick=e=>{
   const id=e.target.closest('button')?.id
+  if(id==='retry')prepareTracker()
   if(id==='start')startCamera()
   if(id==='demo')demo()
   if(id==='begin')startRound()
@@ -335,7 +361,7 @@ modal.addEventListener('click',e=>{
   const r=modal.getBoundingClientRect()
   if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)modal.close()
 })
-modal.addEventListener('close',()=>content.replaceChildren())
+modal.addEventListener('close',()=>{if(!modal.open)content.replaceChildren()})
 $('edit').onclick=()=>{
   openDialog('Your question','<form><label for="custom">Ask a question in your own words</label><textarea id="custom" rows="3" maxlength="110" required></textarea><div class="actions"><button class="pill primary" type="submit">Use question</button></div></form>')
   const field=$('custom')
@@ -410,3 +436,5 @@ observer.observe($('stage'));observer.observe($('wave'))
 document.fonts.ready.then(paint)
 portrait.addEventListener('load',paint)
 reset()
+tracker.subscribe(updateEngine)
+prepareTracker()

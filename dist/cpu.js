@@ -104,7 +104,12 @@ function locate(boxes,scores,w,h){
 export async function cpuTracker(){
   lite??=loadLiteRt(new URL('./vendor/lite/litert_wasm_compat_internal.js',import.meta.url).href)
     .catch(e=>{lite=null;throw e})
-  const [files]=await Promise.all([bundle(),lite])
+  // If the model fetch fails first, let the WASM script finish before another
+  // engine can start and reuse its temporary global factory.
+  const [model,runtime]=await Promise.allSettled([bundle(),lite])
+  if(runtime.status==='rejected')throw runtime.reason
+  if(model.status==='rejected')throw model.reason
+  const files=model.value
   const models=[]
   const close=()=>models.splice(0).forEach(m=>m.delete())
   try{
@@ -119,7 +124,7 @@ export async function cpuTracker(){
   return {
     close,
     async detectForVideo(video){
-      const w=video.videoWidth,h=video.videoHeight
+      const w=video.videoWidth||video.width,h=video.videoHeight||video.height
       const boxes=await run(detect,whole(video,{cx:w/2,cy:h/2,size:Math.max(w,h),angle:0}),[1,128,128,3])
       const region=locate(boxes.find(a=>a.length===14336),boxes.find(a=>a.length===896),w,h)
       if(!region||!(region.size>12))return null

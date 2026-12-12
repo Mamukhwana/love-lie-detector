@@ -48,7 +48,9 @@ function annotation(c,p,text,colour,dir,dy,edge,w,h){
   const bend=end-dir*Math.min(31,Math.abs(p.x-end)*.38)
   line(c,[p,{x:bend,y},{x:end,y}],colour+'cc')
   dot(c,p,6,colour+'3d');dot(c,p,3.1,colour);dot(c,p,1.5,'#fff')
-  c.beginPath();c.roundRect(x+.5,y-12,width-1,24,6)
+  c.beginPath()
+  if(c.roundRect)c.roundRect(x+.5,y-12,width-1,24,6)
+  else c.rect(x+.5,y-12,width-1,24)
   c.fillStyle='#0a0911c9';c.fill();c.strokeStyle=colour+'70';c.lineWidth=1;c.stroke()
   c.textBaseline='middle';c.textAlign='center';c.fillStyle=colour
   c.fillText(text,x+width/2,y+.5)

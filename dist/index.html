@@ -34,9 +34,10 @@
           </div>
         </div>
         <div class="stage-bottom">
+          <button id="engine" type="button" aria-live="polite">Preparing face tracking…</button>
           <p id="hint" role="status" hidden></p>
           <div id="controls">
-            <button class="pill primary" id="start"><i data-icon="video"></i>Start camera</button>
+            <button class="pill primary" id="start" disabled>Loading tracker…</button>
             <button class="pill glass" id="demo"><i data-icon="play"></i>Try demo</button>
           </div>
           <div id="meter" hidden><span></span></div>
@@ -99,6 +100,6 @@
   </dialog>
   <div id="toast" role="status" hidden></div>
   <noscript>Enable JavaScript to run the expression tracker.</noscript>
-  <script type="module" src="./app.js"></script>
+  <script type="module" src="./app.js?v=2"></script>
 </body>
 </html>
