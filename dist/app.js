@@ -1,3 +1,4 @@
+import {initMetrics,track} from './metrics.js'
 import {questions} from './questions.js'
 import {createPair} from './challenge.js'
 import {tracker} from './loader.js'
@@ -293,6 +294,8 @@ async function startCamera(userFacing=true){
 function startRound(){
   if(tracker.state!=='ready'||!reading||!['ready','between'].includes(mode)||pitchPending||(mode==='ready'&&pair?.waitingForHost))return
   if(mode==='ready'&&pair.active&&window.matchMedia('(max-width: 760px)').matches)setExpanded(true)
+  track('start',{mode:pair.mode})
+  if(!pair.active)track('question',{mode:'solo',kind:custom?'custom':'preset',question:currentQuestion()})
   mode='round';samples=[];elapsed=0;previousTick=lostAt=null;controls();graphs()
   hint('Relax your face');state('Testing · 10s','live')
 }
@@ -331,6 +334,7 @@ function demo(){
 function finish(isDemo){
   const summary=summarise(samples)
   if(!summary){reset();notify('No complete round. Try again.');return}
+  if(!isDemo)track('finish',{mode:pair.mode})
   if(!isDemo&&pair.active){
     if(pair.finish(summary)){
       // Keep one camera, microphone and detection loop through the entire turn.
@@ -483,3 +487,4 @@ reset()
 tracker.subscribe(updateEngine)
 prepareTracker()
 pair.onLink()
+initMetrics()

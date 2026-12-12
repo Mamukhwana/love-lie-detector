@@ -1,3 +1,4 @@
+import {track} from './metrics.js'
 import {startLive} from './live.js'
 
 // Host and viewer have separate video elements. Neither is a tracking source.
@@ -27,9 +28,10 @@ function mount({root,role,link,name,onActive}){
   info.append(label,status)
   root.replaceChildren(frame,info,toggle)
 
-  let controller=null,active=false,closed=false,waiting=false
+  let counted=false,controller=null,active=false,closed=false,waiting=false
   function set({state,detail}){
     if(closed)return
+    if(host&&state==='connected'&&!counted){track('live',{mode:'host'});counted=true}
     active=['starting','waiting','connected'].includes(state)
     waiting=state==='starting'||state==='waiting'
     root.dataset.state=state
@@ -42,6 +44,7 @@ function mount({root,role,link,name,onActive}){
   }
   function join(){
     if(closed||active)return
+    counted=false
     controller=startLive({link,role,video,onState:set})
   }
   toggle.onclick=()=>active?controller.stop():join()

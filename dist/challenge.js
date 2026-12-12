@@ -1,3 +1,4 @@
+import {track} from './metrics.js'
 import {publish,watch} from './presence.js'
 import {createChallenge,openChallenge,saveReport,deleteChallenge,parseLink} from './exchange.js'
 import {renderReport} from './report.js'
@@ -151,11 +152,18 @@ export function createPair({openDialog,resetGame,currentQuestion,questions}){
       return {host:host.value.trim()||'Player 1',guest:guest.value.trim()||'Player 2',questions:prompts}
     }
     note('Invitation links expire in 7 days. The other player reviews their results before sharing. Only the host can choose to share live video.','notice')
+    function configured(config,mode){
+      for(const question of config.questions){
+        track('question',{mode,question,kind:questions.includes(question)?'preset':'custom'})
+      }
+    }
     const create=primary('Create invitation',()=>{
       const config=options()
       if(!config)return
       submit(create,'Creating…',async valid=>{
         const links=await createChallenge(config)
+        track('invitation',{mode:'host'})
+        configured(config,'host')
         remember(links.hostLink,links.expires)
         if(!valid())return
         changeLink(links.hostLink)
@@ -164,7 +172,7 @@ export function createPair({openDialog,resetGame,currentQuestion,questions}){
     })
     row(secondary('Play on one device',()=>{
       const config=options()
-      if(config){changeLink();start(config,'host',null)}
+      if(config){configured(config,'together');changeLink();start(config,'host',null)}
     }),create)
     const previous=saved()
     if(localResult||previous.length){
@@ -373,6 +381,7 @@ export function createPair({openDialog,resetGame,currentQuestion,questions}){
     get waitingForHost(){return !!viewer?.waiting},
     get active(){return !!turn},
     get inCamera(){return turn?.step==='camera'},
+    get mode(){return turn?(turn.link?turn.role:'together'):'solo'},
     get current(){
       if(!turn)return null
       const {data,role,rounds}=turn

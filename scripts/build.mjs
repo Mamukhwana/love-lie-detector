@@ -43,9 +43,11 @@ export function build(source=join(root,'dist'), output=join(root,'build')) {
   }
   const app = group('app',list('').filter(n=>/\.(js|css)$/.test(n)),'',
     bytes=>replacePaths(bytes,'../../'))
-  const html = replacePaths(read('index.html'),'./')
+  for(const page of ['index.html','admin.html','metrics-frame.html']){
+    const html = replacePaths(read(page),'./')
     .replace(/(src|href)="\.\/([\w.-]+\.(?:js|css))(?:\?[^"]*)?"/g,'$1="./'+app+'$2"')
-  write('index.html',html)
+    write(page,html)
+  }
   for(const name of ['_headers','_routes.json','vendor/NOTICE.txt','vendor/LICENSE-APACHE-2.0.txt'])write(name,read(name))
   // Missing files must not fall back to a cacheable HTML shell.
   write('static/404.html','<!doctype html><title>File not found</title><a href="/">Reload Love Lie Detector</a>')
